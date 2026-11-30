@@ -5,6 +5,13 @@
         }
     ],
     "transports": {
+        "containers-storage": {
+            "": [
+                {
+                    "type": "insecureAcceptAnything"
+                }
+            ]
+        },
         "docker": {
             "ghcr.io/shivaism/oracle-os": [
                 {
