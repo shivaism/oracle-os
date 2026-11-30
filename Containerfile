@@ -1,0 +1,100 @@
+# Tracks the latest Fedora release, so the daily build moves to a new release when Fedora
+# publishes one. The smoke test (scripts/smoke-test.sh) gates each publish, and greenboot
+# rolls the VM back if a boot or required service fails.
+FROM quay.io/fedora/fedora-bootc:latest
+
+# Configure CrowdSec's official signed RPM repository (EL9 aarch64 builds work on Fedora).
+RUN set -eux; \
+    cat <<'EOF' > /etc/yum.repos.d/crowdsec.repo
+[crowdsec_crowdsec]
+name=crowdsec_crowdsec
+baseurl=https://packagecloud.io/crowdsec/crowdsec/el/9/$basearch
+repo_gpgcheck=1
+gpgcheck=1
+enabled=1
+gpgkey=https://packagecloud.io/crowdsec/crowdsec/gpgkey
+       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-EDE2C695EC9A5A5C.pub.gpg
+       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg
+       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg
+sslverify=1
+sslcacert=/etc/pki/tls/certs/ca-bundle.crt
+metadata_expire=300
+EOF
+
+# Install packages, remove unused services, mask firewalld (nftables handles filtering),
+# wipe build-time CrowdSec /var state and local API credentials, and clean dnf caches in one layer.
+RUN set -eux; \
+    dnf install -y \
+        openssh-server \
+        sudo \
+        wireguard-tools \
+        nftables \
+        msmtp \
+        chrony \
+        fish \
+        ncurses \
+        curl \
+        jq \
+        iproute \
+        iputils \
+        tar \
+        gzip \
+        policycoreutils \
+        python3 \
+        python3-google-api-client \
+        rclone \
+        greenboot \
+        greenboot-default-health-checks \
+        crowdsec \
+        crowdsec-firewall-bouncer-nftables \
+    && dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy \
+    && dnf clean all \
+    && systemctl mask firewalld.service \
+    && printf 'url: http://127.0.0.1:8080\nlogin: ""\npassword: ""\n' > /etc/crowdsec/local_api_credentials.yaml \
+    && rm -rf /var/lib/crowdsec /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos \
+        /var/log/dnf5.log /var/log/crowdsec* /var/cache/ldconfig/aux-cache
+
+# Users are defined in rootfs/usr/lib/sysusers.d/oracle-os.conf and created at boot, not here.
+# Repo-managed files: SSH policy, authorised keys, units, scripts, nftables baseline, and signing policy.
+COPY rootfs/ /
+
+# Interactive shell (Fish + vendored Tide v6) and Ghostty terminfo, pulled at build time
+# from shivaism/client-setup so shell config has a single source of truth.
+COPY build-deps/client-setup/shared/fish/config.fish /etc/fish/config.fish
+COPY build-deps/client-setup/shared/fish/conf.d/ /etc/fish/conf.d/
+COPY build-deps/client-setup/shared/fish/functions/ /etc/fish/functions/
+COPY build-deps/client-setup/shared/fish/completions/ /etc/fish/completions/
+COPY build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo /tmp/xterm-ghostty.terminfo
+
+# Finalise permissions, terminfo, convenience symlinks, enabled units, cleanup, and bootc lint.
+RUN set -eux; \
+    tic -x -o /usr/share/terminfo /tmp/xterm-ghostty.terminfo \
+    && chmod 0440 /etc/sudoers.d/shiva \
+    && visudo -cf /etc/sudoers.d/shiva \
+    && chmod 0755 /usr/libexec/oracle-os/* \
+        /etc/greenboot/check/required.d/50-oracle-services.sh \
+        /etc/greenboot/red.d/50-oracle-boot-failed \
+    && ln -sf /usr/libexec/oracle-os/oracle-upgrade /usr/bin/oracle-upgrade \
+    && ln -sf /usr/libexec/oracle-os/vps-wireguard /usr/bin/vps-wireguard \
+    && ln -sf /usr/libexec/oracle-os/vm-health /usr/bin/vm-health \
+    && systemctl enable \
+        sshd.service \
+        chronyd.service \
+        nftables.service \
+        bootc-fetch-apply-updates.timer \
+        greenboot-healthcheck.service \
+        var-srv-state.mount \
+        oracle-state-dirs.service \
+        vps-wireguard.service \
+        wg-quick@wg-clients.service \
+        wg-quick@wg-home.service \
+        oracle-crowdsec-init.service \
+        crowdsec.service \
+        crowdsec-firewall-bouncer.service \
+        vm-health.timer \
+        restic-copy.timer \
+        drive-mirror.timer \
+        contacts-mirror.timer \
+        gmail-mirror.timer \
+    && (find /run /tmp -mindepth 1 -delete 2>/dev/null || true) \
+    && bootc container lint

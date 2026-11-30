@@ -1,0 +1,26 @@
+#!/bin/bash
+# One-way mirror of Account A's Google Drive (personal-oracle) into Account B's (workspace-oracle),
+# run on this VM. Files pass through the VM, not the homelab. Google's server-side copy can't be used
+# across the two accounts, since B has no access to A's files.
+#
+# A file deleted from A is deleted in B too, but rclone sends it to B's Google Drive Trash, which
+# keeps it for 30 days. The mirror only sees files it created in B (drive.file scope), so anything
+# added to B by hand is left alone. --max-delete stops a run that would remove too much, such as
+# an empty or unreadable source.
+set -euo pipefail
+
+src="personal-oracle:"
+dest="workspace-oracle:"
+
+# rclone saves refreshed Drive tokens back to its config, and the credential is read-only, so
+# work on a copy in /run (tmpfs), which systemd wipes when the job ends.
+config="$RUNTIME_DIRECTORY/rclone.conf"
+install -m 0600 "$CREDENTIALS_DIRECTORY/rclone.conf" "$config"
+
+rclone sync "$src" "$dest" \
+    --config "$config" \
+    --max-delete "${MAX_DELETE:-1000}" \
+    --track-renames \
+    --fast-list \
+    --log-level INFO \
+    ${@+"$@"}

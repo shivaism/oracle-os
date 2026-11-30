@@ -1,0 +1,13 @@
+[Unit]
+Description=Apply bootc updates daily in the 19:00 UTC quiet window
+Documentation=man:bootc(8)
+ConditionPathExists=/run/ostree-booted
+
+[Timer]
+# Daily builds run at 17:00 UTC; apply two hours later, well clear of 03:00-06:00 UTC jobs.
+OnCalendar=*-*-* 19:00:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

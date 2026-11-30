@@ -1,0 +1,75 @@
+name: Lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install shellcheck and actionlint
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q shellcheck
+          tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
+          tag="${tag##*/}"
+          [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "unexpected actionlint tag: $tag" >&2; exit 1; }
+          ver="${tag#v}"
+          base="https://github.com/rhysd/actionlint/releases/download/${tag}"
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" "$base/actionlint_${ver}_linux_amd64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$RUNNER_TEMP/actionlint_checksums.txt" "$base/actionlint_${ver}_checksums.txt"
+          expected="$(awk -v f="actionlint_${ver}_linux_amd64.tar.gz" '$2 == f || $2 == "*" f { print $1; exit }' "$RUNNER_TEMP/actionlint_checksums.txt")"
+          [ -n "$expected" ] || { echo "missing actionlint checksum" >&2; exit 1; }
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar --no-same-owner --no-same-permissions -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -version
+
+      - name: shellcheck
+        run: |
+          {
+            git ls-files '*.sh'
+            git ls-files 'rootfs/usr/libexec/oracle-os/**' ':!rootfs/usr/libexec/oracle-os/gmail-mirror' ':!rootfs/usr/libexec/oracle-os/contacts-mirror'
+            git ls-files 'rootfs/etc/greenboot/**'
+          } | xargs -r shellcheck
+
+      - name: Python mirrors
+        run: |
+          pip3 install --quiet google-api-python-client google-auth-oauthlib
+          export PYTHONDONTWRITEBYTECODE=1
+          python3 -m py_compile \
+            rootfs/usr/libexec/oracle-os/gmail-mirror \
+            rootfs/usr/libexec/oracle-os/contacts-mirror \
+            tools/mirror-auth \
+            scripts/test_retry.py \
+            scripts/test_contacts.py
+          python3 scripts/test_retry.py
+          python3 scripts/test_contacts.py
+
+      - name: WireGuard nftables tests
+        run: scripts/test-wireguard.sh
+
+      - name: Upgrade script tests
+        run: scripts/test-upgrade.sh
+
+      - name: VM health check tests
+        run: scripts/test-vm-health.sh
+
+      - name: README and secret hygiene check
+        run: scripts/check-docs.sh
+
+      - name: actionlint
+        run: "$RUNNER_TEMP/actionlint"

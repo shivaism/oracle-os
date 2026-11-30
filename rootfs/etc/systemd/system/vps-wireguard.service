@@ -1,0 +1,15 @@
+[Unit]
+Description=Configure WireGuard interfaces and nftables rules from /var/srv/state/wireguard
+After=nftables.service oracle-state-dirs.service
+Wants=nftables.service
+RequiresMountsFor=/var/srv/state
+ConditionPathExists=/var/srv/state/wireguard/network.env
+Before=wg-quick@wg-clients.service wg-quick@wg-home.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/oracle-os/vps-wireguard
+
+[Install]
+WantedBy=multi-user.target

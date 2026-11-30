@@ -1,0 +1,141 @@
+#!/bin/bash
+# Configures WireGuard interfaces and atomic nftables rules (table inet vps) from
+# /var/srv/state/wireguard. A missing state volume or network.env skips cleanly.
+set -euo pipefail
+
+state="${ORACLE_STATE_DIR:-/var/srv/state/wireguard}"
+wg_etc="${ORACLE_WG_ETC:-/etc/wireguard}"
+sysctl_conf="${ORACLE_SYSCTL_CONF:-/etc/sysctl.d/90-wireguard.conf}"
+env_file="$state/network.env"
+
+if [ -z "${ORACLE_WG_SKIP_MOUNTPOINT:-}" ]; then
+    mountpoint -q /var/srv/state || { echo "state volume not mounted; skipping WireGuard" >&2; exit 0; }
+fi
+[ -r "$env_file" ] || { echo "no $env_file; skipping WireGuard" >&2; exit 0; }
+# shellcheck disable=SC1090  # flat KEY=value file, not an executable script
+. "$env_file"
+
+is_port() {
+    case "${1:-}" in
+        ''|*[!0-9]*) return 1 ;;
+        *) [ "$1" -ge 1 ] && [ "$1" -le 65535 ] ;;
+    esac
+}
+
+is_addr_or_cidr() {
+    [[ "${1:-}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]
+}
+
+is_port "$CLIENT_PORT" || { echo "invalid CLIENT_PORT: ${CLIENT_PORT:-}" >&2; exit 1; }
+is_port "$TUNNEL_PORT" || { echo "invalid TUNNEL_PORT: ${TUNNEL_PORT:-}" >&2; exit 1; }
+
+umask 077
+install -d -m 0700 "$state" "$wg_etc"
+
+if [ -z "${ORACLE_WG_NO_SYSCTL:-}" ]; then
+    mkdir -p "$(dirname "$sysctl_conf")"
+    printf 'net.ipv4.ip_forward = 1\n' > "$sysctl_conf"
+    sysctl -q -p "$sysctl_conf"
+fi
+
+# Generate keys and interface configs once so existing peers and identities survive rebuilds.
+for name in clients home; do
+    [ -f "$state/$name.key" ] || { umask 077; wg genkey > "$state/$name.key"; }
+done
+
+if [ ! -f "$state/wg-clients.conf" ]; then
+    umask 077
+    printf '[Interface]\nAddress = %s\nListenPort = %s\nPrivateKey = %s\n' \
+        "$CLIENT_ADDRESS" "$CLIENT_PORT" "$(cat "$state/clients.key")" > "$state/wg-clients.conf"
+fi
+if [ ! -f "$state/wg-home.conf" ]; then
+    umask 077
+    printf '[Interface]\nAddress = %s\nListenPort = %s\nPrivateKey = %s\n' \
+        "$TUNNEL_ADDRESS" "$TUNNEL_PORT" "$(cat "$state/home.key")" > "$state/wg-home.conf"
+fi
+
+for name in clients home; do
+    ln -sf "$state/wg-$name.conf" "$wg_etc/wg-$name.conf"
+done
+
+# Resolve EGRESS_IFACE if set: accept live interfaces, or fall back to the default-route NIC.
+egress=""
+if [ -n "${EGRESS_IFACE:-}" ]; then
+    if [ "$EGRESS_IFACE" != "auto" ] && ip link show dev "$EGRESS_IFACE" >/dev/null 2>&1; then
+        egress="$EGRESS_IFACE"
+    else
+        egress="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+        if [ "$EGRESS_IFACE" != "auto" ] && [ -n "$egress" ]; then
+            logger -t vps-wireguard -p user.warning -- \
+                "EGRESS_IFACE=$EGRESS_IFACE not found; using default route interface $egress"
+        fi
+    fi
+    if [ -n "$egress" ] && [[ ! "$egress" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+        echo "invalid resolved egress interface: $egress" >&2
+        exit 1
+    fi
+fi
+
+# Render table inet vps atomically from network.env and routes.
+tmp_nft="$(mktemp)"
+trap 'rm -f "$tmp_nft"' EXIT
+
+{
+    printf 'table inet vps\nflush table inet vps\n\n'
+    printf 'table inet vps {\n'
+    printf '    chain input {\n'
+    printf '        type filter hook input priority filter; policy drop;\n'
+    printf '        ct state established,related accept\n'
+    printf '        iifname "lo" accept\n'
+    printf '        ip protocol icmp accept\n'
+    printf '        ip6 nexthdr ipv6-icmp accept\n'
+    printf '        tcp dport 22 accept\n'
+    printf '        udp dport %s accept\n' "$CLIENT_PORT"
+    printf '        udp dport %s accept\n' "$TUNNEL_PORT"
+    printf '    }\n\n'
+    printf '    chain forward {\n'
+    printf '        type filter hook forward priority filter; policy drop;\n'
+    printf '        ct state established,related accept\n'
+
+    if [ -f "$state/routes" ]; then
+        while read -r dest port proto src extra || [ -n "${dest:-}" ]; do
+            case "${dest:-}" in '' | '#'*) continue ;; esac
+            [ -z "${extra:-}" ] || { echo "invalid route line (extra token): $dest $port $proto $src $extra" >&2; exit 1; }
+            is_addr_or_cidr "$dest" || { echo "invalid route destination: $dest" >&2; exit 1; }
+            is_port "$port" || { echo "invalid route port: $port" >&2; exit 1; }
+            case "$proto" in
+                tcp|udp) ;;
+                *) echo "invalid route protocol: $proto" >&2; exit 1 ;;
+            esac
+            src_clause=""
+            if [ -n "${src:-}" ]; then
+                is_addr_or_cidr "$src" || { echo "invalid route source: $src" >&2; exit 1; }
+                src_clause=" ip saddr $src"
+            fi
+            printf '        iifname "wg-clients" oifname "wg-home"%s ip daddr %s %s dport %s accept\n' \
+                "$src_clause" "$dest" "$proto" "$port"
+        done < "$state/routes"
+    fi
+
+    if [ -n "$egress" ]; then
+        printf '        iifname "wg-clients" oifname "%s" accept\n' "$egress"
+    fi
+    printf '        iifname "wg-clients" udp dport 443 drop\n'
+    printf '        iifname "wg-clients" limit rate 30/minute burst 10 packets log prefix "[VPS BLOCK] "\n'
+    printf '    }\n\n'
+    printf '    chain postrouting {\n'
+    printf '        type nat hook postrouting priority srcnat; policy accept;\n'
+    if [ -n "$egress" ] && [ -n "${CLIENT_SUBNET:-}" ]; then
+        is_addr_or_cidr "$CLIENT_SUBNET" || { echo "invalid CLIENT_SUBNET: $CLIENT_SUBNET" >&2; exit 1; }
+        printf '        ip saddr %s oifname "%s" masquerade\n' "$CLIENT_SUBNET" "$egress"
+    fi
+    printf '    }\n'
+    printf '}\n'
+} > "$tmp_nft"
+
+nft -c -f "$tmp_nft"
+nft -f "$tmp_nft"
+
+if [ -z "${ORACLE_WG_NO_SYSTEMCTL:-}" ]; then
+    systemctl enable --now wg-quick@wg-clients wg-quick@wg-home
+fi

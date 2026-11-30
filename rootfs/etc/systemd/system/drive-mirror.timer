@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror Account A's Drive into Account B's daily
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

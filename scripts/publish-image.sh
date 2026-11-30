@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Pushes a local container image under a version tag, signs the pushed digest with cosign,
+# promotes the channel tag (e.g. stable or latest), and verifies the channel tag resolves
+# to the exact signed digest.
+#
+# Usage: scripts/publish-image.sh <local-ref> <image> <version-tag> <channel-tag>
+# Requires COSIGN_PRIVATE_KEY and COSIGN_PASSWORD in the environment.
+set -euo pipefail
+
+local_ref="${1:?usage: publish-image.sh <local-ref> <image> <version-tag> <channel-tag>}"
+image="${2:?image required}"
+version_tag="${3:?version tag required}"
+channel_tag="${4:?channel tag required}"
+
+docker tag "$local_ref" "$image:$version_tag"
+push_output="$(docker push "$image:$version_tag" 2>&1)"
+echo "$push_output"
+
+# The registry is the source of truth for the digest. Parsing the push output is the fallback.
+digest="$(docker buildx imagetools inspect "$image:$version_tag" \
+    --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+case "$digest" in
+    sha256:*) ;;
+    *) digest="$(printf '%s\n' "$push_output" | grep -oE 'digest: sha256:[0-9a-f]{64}' | head -n 1 | cut -d' ' -f2 || true)" ;;
+esac
+if [ -z "$digest" ]; then
+    echo "could not read the pushed digest; not signing" >&2
+    exit 1
+fi
+
+cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$image@$digest"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "Signed $image@$digest" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+docker tag "$image:$version_tag" "$image:$channel_tag"
+docker push "$image:$channel_tag"
+
+channel_digest="$(docker buildx imagetools inspect "$image:$channel_tag" \
+    --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+if [ "$channel_digest" != "$digest" ]; then
+    echo ":$channel_tag is $channel_digest, not the signed $digest" >&2
+    exit 1
+fi

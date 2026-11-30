@@ -1,0 +1,14 @@
+[Unit]
+Description=Persistent state block volume
+Requires=systemd-fsck@dev-disk-by\x2dlabel-state.service
+After=systemd-fsck@dev-disk-by\x2dlabel-state.service
+
+[Mount]
+What=/dev/disk/by-label/state
+Where=/var/srv/state
+Type=ext4
+# nofail lets the VM boot without the volume (e.g. initial seed launch); services wait via RequiresMountsFor.
+Options=defaults,noatime,nofail
+
+[Install]
+WantedBy=local-fs.target

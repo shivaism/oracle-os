@@ -1,0 +1,61 @@
+name: Build OCI seed qcow2
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to convert into the OCI seed qcow2"
+        type: string
+        default: "stable"
+
+permissions:
+  contents: read
+
+jobs:
+  seed-qcow2:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Install podman
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman
+
+      - name: Log in to GHCR for rootful Podman
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build arm64 qcow2 via bootc-image-builder
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}"
+          mkdir -p output
+          cat <<'EOF' > config.toml
+          [customizations.kernel]
+          append = "console=ttyAMA0,115200"
+          EOF
+          sudo podman pull "$image"
+          sudo podman run --rm --privileged \
+            --security-opt label=type:unconfined_t \
+            -v "$PWD/output:/output" \
+            -v "$PWD/config.toml:/config.toml:ro" \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            quay.io/centos-bootc/bootc-image-builder:latest \
+            --type qcow2 \
+            --target-arch arm64 \
+            --config /config.toml \
+            "$image"
+          sudo chown -R "$USER:$USER" output
+
+      - name: Upload qcow2 seed artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: oracle-os-seed-arm64-qcow2
+          path: output/qcow2/disk.qcow2
+          retention-days: 7

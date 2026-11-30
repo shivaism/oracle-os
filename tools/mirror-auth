@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# Signs in to one Google account for a mirror and writes its token as JSON. Run on your Mac,
+# not the VM. Use the Desktop OAuth client JSON for the VM's client.
+#
+#   python3 mirror-auth --client client.json --scope gmail.readonly     --out a.json   (Gmail, A)
+#   python3 mirror-auth --client client.json --scope gmail.modify       --out b.json   (Gmail, B)
+#   python3 mirror-auth --client client.json --scope contacts.readonly  --out a.json   (Contacts, A)
+#   python3 mirror-auth --client client.json --scope contacts           --out b.json   (Contacts, B)
+#
+# Each job gets its own tokens. The output holds a refresh token, so encrypt it onto the VM and
+# delete the file here.
+import argparse
+import os
+
+from google_auth_oauthlib.flow import InstalledAppFlow
+
+SCOPES = {
+    'gmail.readonly': 'https://www.googleapis.com/auth/gmail.readonly',
+    'gmail.modify': 'https://www.googleapis.com/auth/gmail.modify',
+    'contacts.readonly': 'https://www.googleapis.com/auth/contacts.readonly',
+    'contacts': 'https://www.googleapis.com/auth/contacts',
+}
+
+ap = argparse.ArgumentParser(description='Sign in to one Google account for a mirror.')
+ap.add_argument('--client', required=True, help='Desktop OAuth client JSON from the console')
+ap.add_argument('--scope', choices=sorted(SCOPES), required=True)
+ap.add_argument('--out', required=True)
+args = ap.parse_args()
+
+flow = InstalledAppFlow.from_client_secrets_file(args.client, [SCOPES[args.scope]])
+creds = flow.run_local_server(port=0, access_type='offline', prompt='consent')
+fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with open(fd, 'w') as f:
+    f.write(creds.to_json())
+print(f'wrote {args.out}')

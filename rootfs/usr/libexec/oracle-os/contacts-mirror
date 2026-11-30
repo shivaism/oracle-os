@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+# One-way mirror of Google Contacts from account A into account B, run on the Oracle VM.
+#
+# A's change feed reports the contacts added, changed and deleted since the last run. New
+# contacts are created in B, changed ones are updated, and a contact deleted in A is deleted in
+# B. Contacts have no Trash, so that deletion is permanent. Contact groups are copied by name.
+#
+# Google keeps the change feed's sync point for a while. If it has expired, the run compares every
+# contact in A with B instead. The state database holds only contact IDs and etags, never contact
+# details.
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+import time
+
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+log = logging.getLogger('contacts-mirror')
+
+PERSON_FIELDS = ','.join([
+    'names', 'nicknames', 'emailAddresses', 'phoneNumbers', 'addresses', 'organizations',
+    'birthdays', 'biographies', 'urls', 'relations', 'events', 'occupations', 'interests',
+    'userDefined', 'imClients', 'externalIds', 'genders', 'locales', 'memberships',
+])
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS contact (a_res TEXT PRIMARY KEY, b_res TEXT NOT NULL, a_etag TEXT);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def strip_metadata(value):
+    """Removes 'metadata' at every depth. It holds A's source IDs, which B rejects on write."""
+    if isinstance(value, dict):
+        return {k: strip_metadata(v) for k, v in value.items() if k != 'metadata'}
+    if isinstance(value, list):
+        return [strip_metadata(v) for v in value]
+    return value
+
+
+def call(request):
+    """Runs a People API request, retrying rate limits and server errors with backoff.
+    Keep this in sync with gmail-mirror/gmail-mirror, which has the same helper."""
+    for attempt in range(6):
+        try:
+            return request().execute()
+        except HttpError as err:
+            if err.resp.status in (429, 500, 502, 503, 504) and attempt < 5:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+    raise RuntimeError('unreachable')
+
+
+class Mirror:
+    def __init__(self, a, b, db, dry_run):
+        self.a, self.b, self.db, self.dry_run = a, b, db, dry_run
+        self.group_map = {}  # A's user group resource name -> B's
+        self.stats = {'created': 0, 'updated': 0, 'deleted': 0, 'errors': 0}
+
+    # ---- helpers ----
+
+    def write(self, request):
+        return None if self.dry_run else call(request)
+
+    def db_write(self, sql, params=()):
+        """Applies and commits one write, so an interrupted run keeps the contacts it did."""
+        if not self.dry_run:
+            self.db.execute(sql, params)
+            self.db.commit()
+
+    def meta(self, key):
+        row = self.db.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key, value):
+        self.db_write('INSERT OR REPLACE INTO meta VALUES (?, ?)', (key, value))
+
+    def row(self, a_res):
+        return self.db.execute('SELECT b_res, a_etag FROM contact WHERE a_res = ?',
+                               (a_res,)).fetchone()
+
+    def refresh_groups(self):
+        """Maps A's user groups to B's groups of the same name, creating missing ones in B."""
+        a_groups = self.all_groups(self.a)
+        b_by_name = {g['name']: g['resourceName'] for g in self.all_groups(self.b)}
+        self.group_map = {}
+        for g in a_groups:
+            b_res = b_by_name.get(g['name'])
+            if b_res is None:
+                if self.dry_run:
+                    continue
+                created = call(lambda: self.b.contactGroups().create(
+                    body={'contactGroup': {'name': g['name']}}))
+                b_res = created['resourceName']
+                b_by_name[g['name']] = b_res
+                log.info('created a contact group in B')
+            self.group_map[g['resourceName']] = b_res
+
+    def all_groups(self, svc):
+        groups, page = [], None
+        while True:
+            resp = call(lambda: svc.contactGroups().list(pageSize=1000, pageToken=page,
+                                                         groupFields='name,groupType'))
+            groups += [g for g in resp.get('contactGroups', [])
+                       if g.get('groupType') == 'USER_CONTACT_GROUP']
+            page = resp.get('nextPageToken')
+            if not page:
+                return groups
+
+    def body_for(self, person):
+        body = strip_metadata({k: v for k, v in person.items()
+                               if k not in ('resourceName', 'etag', 'photos')})
+        groups = [self.group_map[g] for g in self.user_groups_of(person)]
+        if any(m.get('contactGroupMembership', {}).get('contactGroupResourceName')
+               == 'contactGroups/myContacts' for m in person.get('memberships', [])):
+            groups.append('contactGroups/myContacts')
+        body['memberships'] = [
+            {'contactGroupMembership': {'contactGroupResourceName': g}} for g in groups]
+        return body
+
+    def user_groups_of(self, person):
+        """A's user groups this contact belongs to. System groups such as My Contacts are skipped."""
+        out = []
+        for m in person.get('memberships', []):
+            a_group = m.get('contactGroupMembership', {}).get('contactGroupResourceName')
+            if a_group in self.group_map:
+                out.append(a_group)
+        return out
+
+    # ---- per-contact actions ----
+
+    def upsert(self, person):
+        a_res, a_etag = person['resourceName'], person['etag']
+        existing = self.row(a_res)
+        if existing and existing[1] == a_etag:
+            return  # unchanged since the last copy
+        body = self.body_for(person)
+        if existing is not None:
+            b_res = existing[0]
+            try:
+                current = call(lambda: self.b.people().get(resourceName=b_res,
+                                                           personFields='metadata'))
+            except HttpError as err:
+                if err.resp.status != 404:
+                    raise
+                # B's copy is gone (deleted by hand): drop the stale record and create it again.
+                log.warning("B's copy of a contact is gone; creating it again")
+                if self.dry_run:
+                    self.stats['created'] += 1
+                    return
+                self.db_write('DELETE FROM contact WHERE a_res = ?', (a_res,))
+            else:
+                body['etag'] = current['etag']
+                self.write(lambda: self.b.people().updateContact(
+                    resourceName=b_res, updatePersonFields=PERSON_FIELDS, body=body))
+                self.db_write('UPDATE contact SET a_etag = ? WHERE a_res = ?', (a_etag, a_res))
+                self.stats['updated'] += 1
+                return
+        res = self.write(lambda: self.b.people().createContact(
+            body=body, personFields=PERSON_FIELDS))
+        if res is not None:
+            self.db_write('INSERT INTO contact VALUES (?, ?, ?)',
+                          (a_res, res['resourceName'], a_etag))
+        self.stats['created'] += 1
+
+    def delete(self, a_res):
+        existing = self.row(a_res)
+        if existing is None:
+            return
+        b_res = existing[0]
+        try:
+            self.write(lambda: self.b.people().deleteContact(resourceName=b_res))
+        except HttpError as err:
+            if err.resp.status != 404:
+                raise
+        else:
+            self.stats['deleted'] += 1
+        self.db_write('DELETE FROM contact WHERE a_res = ?', (a_res,))
+
+    def safe(self, fn, *args):
+        try:
+            fn(*args)
+        except Exception:  # one contact failing must not stop the rest; the run is retried
+            self.stats['errors'] += 1
+            log.exception('a contact failed to sync')
+
+    # ---- whole-account passes ----
+
+    def list_connections(self, token, page):
+        return call(lambda: self.a.people().connections().list(
+            resourceName='people/me', personFields=PERSON_FIELDS, pageSize=1000,
+            requestSyncToken=True, syncToken=token, pageToken=page))
+
+    def incremental(self, token):
+        page, newest = None, None
+        while True:
+            resp = self.list_connections(token, page)
+            for person in resp.get('connections', []):
+                if person.get('metadata', {}).get('deleted'):
+                    self.safe(self.delete, person['resourceName'])
+                else:
+                    self.safe(self.upsert, person)
+            page = resp.get('nextPageToken')
+            if not page:
+                newest = resp.get('nextSyncToken')
+                return newest
+
+    def full(self):
+        """Compares every contact in A with B, and deletes B's copies of contacts A no longer has."""
+        seen, page = set(), None
+        while True:
+            resp = self.list_connections(None, page)
+            for person in resp.get('connections', []):
+                seen.add(person['resourceName'])
+                self.safe(self.upsert, person)
+            page = resp.get('nextPageToken')
+            if not page:
+                newest = resp.get('nextSyncToken')
+                break
+        for (a_res,) in self.db.execute('SELECT a_res FROM contact').fetchall():
+            if a_res not in seen:
+                self.safe(self.delete, a_res)
+        return newest
+
+    def run(self):
+        self.refresh_groups()
+        token = self.meta('sync_token')
+        try:
+            newest = self.full() if token is None else self.incremental(token)
+        except HttpError as err:
+            # An expired sync point is reported as 400 or 410 GONE, depending on API version.
+            if token is None or err.resp.status not in (400, 410):
+                raise
+            log.warning('the saved sync point has expired; comparing every contact')
+            newest = self.full()
+        if self.stats['errors'] == 0 and newest:
+            self.set_meta('sync_token', newest)
+        self.db.commit()
+        log.info('pass finished: %s', self.stats)
+        return self.stats['errors'] == 0
+
+
+def service(token_path):
+    with open(token_path) as f:
+        creds = Credentials.from_authorized_user_info(json.load(f))
+    return build('people', 'v1', credentials=creds, cache_discovery=False)
+
+
+def main():
+    ap = argparse.ArgumentParser(description='One-way mirror of Google Contacts, A into B.')
+    ap.add_argument('--dry-run', action='store_true', help='read everything, write nothing')
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+
+    creds_dir = os.environ['CREDENTIALS_DIRECTORY']
+    state_dir = os.environ['STATE_DIRECTORY']
+    a = service(os.path.join(creds_dir, 'a.json'))
+    b = service(os.path.join(creds_dir, 'b.json'))
+    db = sqlite3.connect(os.path.join(state_dir, 'state.sqlite3'))
+    db.executescript(SCHEMA)
+
+    ok = Mirror(a, b, db, args.dry_run).run()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare /var/srv/state directory layout, pinned ownership, and SELinux labels
+RequiresMountsFor=/var/srv/state
+ConditionPathIsMountPoint=/var/srv/state
+After=var-srv-state.mount systemd-sysusers.service
+Before=vps-wireguard.service restic-copy.service contacts-mirror.service gmail-mirror.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/oracle-os/oracle-state-dirs
+
+[Install]
+WantedBy=multi-user.target var-srv-state.mount

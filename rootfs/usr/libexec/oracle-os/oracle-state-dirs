@@ -1,0 +1,26 @@
+#!/bin/bash
+# Creates persistent state directories on /var/srv/state, ensures pinned service UID
+# ownership (migrating UIDs after Ubuntu->Fedora cutover), and applies SELinux labels.
+set -euo pipefail
+
+state="${ORACLE_STATE_ROOT:-/var/srv/state}"
+mountpoint -q "$state" || exit 0
+
+install -d -m 0700 -o root -g root "$state/wireguard"
+
+ensure_owned_dir() {
+    local dir="$1" mode="$2" owner="$3"
+    install -d -m "$mode" -o "$owner" -g "$owner" "$dir"
+    if [ -n "$(find "$dir" \( ! -user "$owner" -o ! -group "$owner" \) -print -quit 2>/dev/null || true)" ]; then
+        chown -R "$owner:$owner" "$dir"
+    fi
+}
+
+ensure_owned_dir "$state/contacts-mirror" 0700 contacts-mirror
+ensure_owned_dir "$state/gmail-mirror" 0700 gmail-mirror
+ensure_owned_dir "$state/restic-copy" 0750 repo-copy
+ensure_owned_dir "$state/restic-copy-deleted" 0750 repo-copy
+
+if command -v restorecon >/dev/null 2>&1; then
+    restorecon -R "$state" 2>/dev/null || true
+fi

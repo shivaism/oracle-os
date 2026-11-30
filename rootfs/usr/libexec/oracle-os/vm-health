@@ -1,0 +1,240 @@
+#!/bin/bash
+# Hourly health check for the Oracle VM. Problems go to the journal and to email, at most once
+# a day per problem, and the check sends a heartbeat on every run. Without mail or heartbeat
+# settings, it only logs.
+set -uo pipefail
+
+# shellcheck source=/dev/null
+source "${VM_HEALTH_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
+
+conf="${VM_HEALTH_CONF:-/etc/vm-health}"
+state="${VM_HEALTH_STATE:-/var/lib/vm-health}"
+sec_dir="${VM_HEALTH_SEC_DIR:-/run/vm-health}"
+msmtprc="$conf/msmtprc"
+recipient_file="$conf/alert-email"
+heartbeat_file="$conf/heartbeat-url"
+mkdir -p "$state"
+now="$(date +%s)"
+
+# notify <key> <title> <message>: alert once a day for each problem. Clears itself when fixed.
+notify() {
+    local key="$1" title="$2" msg="$3" last=0
+    [ -r "$state/$key" ] && last="$(cat "$state/$key")"
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    [ $((now - last)) -lt 86400 ] && return 0
+    logger -t vm-health -p user.err -- "$title: $msg"
+    if [ -r "$msmtprc" ] && [ -r "$recipient_file" ]; then
+        local to sender
+        to="$(tr -d '[:space:]' < "$recipient_file")"
+        sender="$(awk '$1 == "from" { print $2; exit }' "$msmtprc")"
+        [ -n "$sender" ] || sender="root"
+        if [ -n "$to" ] && printf 'To: %s\nFrom: Oracle VM <%s>\nSubject: %s\n\n%s\n' "$to" "$sender" "$title" "$msg" \
+            | msmtp -C "$msmtprc" -t; then
+            echo "$now" > "$state/$key"
+            return 0
+        else
+            logger -t vm-health -p user.warning -- "could not send alert: $title"
+            return 1
+        fi
+    fi
+    return 1
+}
+
+# clear <key>: forget a problem that's gone, so it alerts again if it comes back.
+clear() { rm -f "$state/$1"; }
+
+# 1. Failed systemd units, tracked one by one so an earlier failure can't hide a new one.
+failed=()
+while IFS= read -r u; do
+    [ -n "$u" ] && failed+=("$u")
+done < <(systemctl --failed --plain --no-legend | awk '{print $1}')
+failed_list=" ${failed[*]:-} "
+for f in "$state"/unit-*; do
+    [ -e "$f" ] || continue
+    u="${f#"$state/unit-"}"
+    case "$failed_list" in *" $u "*) ;; *) rm -f "$f" ;; esac
+done
+for u in "${failed[@]:-}"; do
+    if [ -n "$u" ]; then
+        notify "unit-$u" "VM: $u failed" "$u is in a failed state" || true
+    fi
+done
+
+# 2. The state volume must be mounted, and no disk may be >=80% full.
+if mountpoint -q /var/srv/state; then
+    clear state-unmounted
+else
+    notify state-unmounted "VM: /var/srv/state is not mounted" "/var/srv/state is not mounted" || true
+fi
+for m in / /boot /var/srv/state; do
+    [ "$m" = /var/srv/state ] && ! mountpoint -q /var/srv/state && continue
+    pct="$(df --output=pcent "$m" 2>/dev/null | tail -n 1 | tr -dc '0-9')"
+    key="disk-$(echo "$m" | tr '/' '_')"
+    if [ -n "$pct" ] && [ "$pct" -ge 80 ]; then
+        notify "$key" "VM: disk $m ${pct}% full" "$m is ${pct}% full" || true
+    else
+        clear "$key"
+    fi
+done
+
+# 3. CrowdSec and its firewall bouncer.
+for svc in crowdsec crowdsec-firewall-bouncer; do
+    if systemctl is-active --quiet "$svc"; then
+        clear "svc-$svc"
+    else
+        notify "svc-$svc" "VM: $svc not running" "$svc is not active" || true
+    fi
+done
+
+# 4. The daily jobs. Installed timers must be enabled and have fired within 26 hours.
+for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror.timer; do
+    enabled="$(systemctl is-enabled "$t" 2>/dev/null || true)"
+    if [ -z "$enabled" ] || [ "$enabled" = "not-found" ]; then
+        continue
+    fi
+    if [ "$enabled" != "enabled" ]; then
+        notify "timer-off-$t" "VM: $t is not enabled" "$t is $enabled, so its job will not run" || true
+        continue
+    fi
+    clear "timer-off-$t"
+    last="$(systemctl show "$t" -p LastTriggerUSec --value 2>/dev/null)"
+    ts="$(date -d "$last" +%s 2>/dev/null)" || continue
+    [ -n "$ts" ] || continue
+    if [ $((now - ts)) -gt 93600 ]; then
+        notify "timer-$t" "VM: $t has not run in over 26 hours" "$t last fired at $last" || true
+    else
+        clear "timer-$t"
+    fi
+done
+
+# 5. Bootc / greenboot status (rollback marker, expected upgrade, stuck staged update, stale build).
+booted=""
+if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
+    if [ -f "$state/greenboot-failed" ]; then
+        if notify "alert-greenboot-failed" "VM: boot failed greenboot checks" "$(cat "$state/greenboot-failed")"; then
+            rm -f "$state/greenboot-failed"
+        fi
+    fi
+
+    booted="$(booted_digest)"
+    if [ -f "$state/upgrade-expect" ] && [ -n "$booted" ]; then
+        expect="$(cat "$state/upgrade-expect")"
+        if [ "$booted" = "$expect" ]; then
+            rm -f "$state/upgrade-expect"
+        elif notify "upgrade-mismatch" "VM: upgrade did not apply" \
+            "Expected $expect, but booted $booted"; then
+            rm -f "$state/upgrade-expect"
+        fi
+    fi
+
+    staged="$(staged_digest)"
+    if [ -n "$staged" ]; then
+        [ -f "$state/staged-since" ] || echo "$now" > "$state/staged-since"
+        staged_since="$(cat "$state/staged-since" 2>/dev/null || echo "$now")"
+        if [ $((now - staged_since)) -gt 93600 ]; then
+            notify "bootc-staged" "VM: staged bootc update unapplied for >26h" \
+                "Staged digest $staged has not been booted" || true
+        fi
+    else
+        rm -f "$state/staged-since"
+        clear "bootc-staged"
+    fi
+
+    # Guard against GitHub Actions auto-disabling daily builds after 60 idle days.
+    build_ts="$(booted_timestamp)"
+    if [ -n "$build_ts" ]; then
+        build_epoch="$(date -d "$build_ts" +%s 2>/dev/null || true)"
+        if [ -n "$build_epoch" ] && [ $((now - build_epoch)) -gt 3888000 ]; then
+            notify "bootc-stale" "VM: OS image is over 45 days old" \
+                "Booted image timestamp is $build_ts; verify daily GitHub Actions builds are still enabled." || true
+        else
+            clear "bootc-stale"
+        fi
+    fi
+fi
+
+# 6. 7-day security summary for homelab-digest (read over SSH by restricted user homelab-status).
+write_security_summary() {
+    local tmp_sec
+    local ssh_line="✅ oracle SSH logins: 0"
+    local wg_line="✅ active VPN peers: not configured"
+    local block_line="✅ oracle VPN firewall blocks: 0"
+    local cs_bans=0
+
+    ssh_line="$({ journalctl -u sshd.service --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
+        /Accepted publickey for / {
+            line = $0
+            sub(/^.*Accepted publickey for /, "", line)
+            u = line; sub(/ from .*$/, "", u)
+            if (u == "homelab-status") next
+            sub(/^[^ ]+ from /, "", line)
+            ip = line; sub(/ port .*$/, "", ip)
+            n++
+            if (u != "shiva") warn = 1
+            k = u "@" ip
+            if (!seen[k]++) peers = (peers == "" ? k : peers ", " k)
+        }
+        END {
+            if (n + 0 == 0) print "✅ oracle SSH logins: 0"
+            else printf "%s oracle SSH logins: %d (%s)\n", (warn ? "⚠️" : "✅"), n, peers
+        }')"
+
+    local wg_out wg_conf=/dev/null wg_hs="$state/wg-handshakes"
+    [ -r /etc/wireguard/wg-clients.conf ] && wg_conf=/etc/wireguard/wg-clients.conf
+    [ -r "$wg_hs" ] || wg_hs=/dev/null
+    if wg_out="$(wg show wg-clients latest-handshakes 2>/dev/null)"; then
+        install -m 0600 /dev/null "$state/wg-handshakes.tmp"
+        wg_line="$(printf '%s\n' "$wg_out" | awk -v now="$now" -v o="$state/wg-handshakes.tmp" -v cf="$wg_conf" -v hf="$wg_hs" '
+        FILENAME == cf {
+          sub(/^[[:space:]]+/, ""); sub(/[[:space:]]+$/, "")
+          if (/^#/) { sub(/^#[[:space:]]*/, ""); c = $0 }
+          else if (/^\[/) { nm = (/^\[Peer\]/ ? c : ""); c = "" }
+          else if (/^PublicKey[[:space:]]*=/) { sub(/^[^=]*=[[:space:]]*/, ""); names[$0] = (nm != "" ? nm : c) }
+          next
+        }
+        FILENAME == hf { if (NF >= 2) saved[$1] = $2 + 0; next }
+        NF >= 2 {
+          ts = ($2 + 0 > saved[$1] ? $2 + 0 : saved[$1] + 0)
+          if (ts > 0 && (now - ts) <= 604800) {
+            printf "%s\t%d\n", $1, ts >> o
+            n++; p = ($1 in names && names[$1] != "" ? names[$1] : substr($1, 1, 8))
+            peers = (peers == "" ? p : peers ", " p)
+          }
+        }
+        END { close(o); print (n ? "✅ active VPN peers: " n " (" peers ")" : "✅ active VPN peers: 0") }' \
+        "$wg_conf" "$wg_hs" -)" && mv -f "$state/wg-handshakes.tmp" "$state/wg-handshakes"
+    fi
+
+    block_line="$({ journalctl -k --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
+        /\[(VPS|UFW) BLOCK\]/ && /IN=wg-clients/ && !(/PROTO=UDP/ && /DPT=443( |$)/) { n++ }
+        END {
+            if (n + 0 > 0) printf "⚠️ oracle VPN firewall blocks: %d\n", n
+            else print "✅ oracle VPN firewall blocks: 0"
+        }')"
+
+    cs_bans="$(cscli alerts list --since 168h -o json 2>/dev/null | \
+        python3 -c 'import json,sys; d=json.load(sys.stdin) or []; print(len(d) if isinstance(d,list) else 0)' 2>/dev/null || echo 0)"
+    case "$cs_bans" in ''|*[!0-9]*) cs_bans=0 ;; esac
+
+    install -d -m 0755 "$sec_dir"
+    tmp_sec="$sec_dir/security.txt.tmp"
+    {
+        printf '%s\n%s\n%s\n✅ oracle crowdsec SSH bans: %s\n' \
+            "$wg_line" "$ssh_line" "$block_line" "$cs_bans"
+        if [ -n "$booted" ]; then
+            printf '✅ oracle OS image: %s\n' "${booted:0:19}"
+        fi
+    } > "$tmp_sec"
+    chmod 0644 "$tmp_sec"
+    mv -f "$tmp_sec" "$sec_dir/security.txt"
+}
+write_security_summary
+
+# Heartbeat, on every run, whether or not anything is wrong.
+if [ -r "$heartbeat_file" ]; then
+    hb_url="$(tr -d '[:space:]' < "$heartbeat_file")"
+    if [ -n "$hb_url" ]; then
+        curl -fsS -m 20 --retry 3 -K <(printf 'url = "%s"\n' "$hb_url") >/dev/null \
+            || logger -t vm-health -p user.warning -- "heartbeat ping failed"
+    fi
+fi

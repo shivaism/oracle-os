@@ -1,0 +1,1 @@
+restrict,command="/bin/cat /run/vm-health/security.txt" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOf/AcLhlaGSx5/tvbfwmcpyi3FCazKM0dRYY/UuNWVW homelab-router

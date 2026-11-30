@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+# One-way mirror of Gmail account A into account B, run on the Oracle VM.
+#
+# Each run reads A's history since the last run and reconciles every message it names. New mail
+# is imported into B with its labels. Label changes are copied. A message deleted from A, or
+# moved to A's Trash or Spam, goes to B's Trash, which Gmail empties after 30 days.
+#
+# B's token is gmail.modify, which can't delete permanently, so nothing leaves B at once. A's
+# token is read-only.
+#
+# Gmail keeps history for about a week. If the saved point is older than that, the run compares
+# every message in A with B instead, and it can resume if it's interrupted. The state database
+# holds only message and label IDs, never mail.
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+import time
+
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+
+log = logging.getLogger('gmail-mirror')
+
+# System labels copied as they are. User labels are copied by name. Trash and Spam count as
+# deletions. Drafts and chats don't carry over, and categories are skipped.
+KEEP_SYSTEM = {'INBOX', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT'}
+DELETED_IN_A = {'TRASH', 'SPAM'}
+SKIP_IN_A = {'DRAFT', 'CHAT'}
+# The deletion sweep in full() stops here and raises an error instead: it means a run saw a
+# whole mailbox vanish from A, which is far more likely a bug than a real mass deletion.
+MAX_SWEEP_TRASH = 1000
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS msg (a_id TEXT PRIMARY KEY, b_id TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS listed (a_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS failed (a_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def call(request):
+    """Runs a Gmail request, retrying rate limits and server errors with backoff.
+    Keep this in sync with contacts-mirror/contacts-mirror, which has the same helper."""
+    for attempt in range(6):
+        try:
+            return request().execute()
+        except HttpError as err:
+            if err.resp.status in (429, 500, 502, 503, 504) and attempt < 5:
+                time.sleep(2 ** attempt)
+                continue
+            raise
+    raise RuntimeError('unreachable')
+
+
+class Mirror:
+    def __init__(self, a, b, db, dry_run):
+        self.a, self.b, self.db, self.dry_run = a, b, db, dry_run
+        self.user_labels = {}  # A's user label id -> B's label id, by name
+        self.stats = {'imported': 0, 'trashed': 0, 'untrashed': 0, 'relabelled': 0, 'errors': 0}
+        self.processed = 0
+        self.aborted = False
+
+    # ---- helpers ----
+
+    def write(self, request):
+        """Runs a write request, unless this is a dry run."""
+        return None if self.dry_run else call(request)
+
+    def meta(self, key):
+        row = self.db.execute('SELECT value FROM meta WHERE key = ?', (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key, value):
+        if not self.dry_run:
+            self.db.execute('INSERT OR REPLACE INTO meta VALUES (?, ?)', (key, value))
+            self.db.commit()
+
+    def b_id_for(self, a_id):
+        row = self.db.execute('SELECT b_id FROM msg WHERE a_id = ?', (a_id,)).fetchone()
+        return row[0] if row else None
+
+    def forget(self, a_id):
+        """Drops the record of a mirrored message whose copy in B is gone, so it mirrors again."""
+        if self.dry_run:
+            return
+        self.db.execute('DELETE FROM msg WHERE a_id = ?', (a_id,))
+        self.db.commit()
+
+    def b_labels(self, b_id):
+        """B's label IDs for a message, or None if B has no such copy (deleted by hand)."""
+        try:
+            msg = call(lambda: self.b.users().messages().get(userId='me', id=b_id, format='minimal'))
+        except HttpError as err:
+            if err.resp.status == 404:
+                return None
+            raise
+        return set(msg.get('labelIds', []))
+
+    def refresh_labels(self):
+        """Maps A's user labels to B's labels of the same name, creating missing ones in B."""
+        a_labels = call(lambda: self.a.users().labels().list(userId='me'))['labels']
+        b_by_name = {lab['name']: lab['id']
+                     for lab in call(lambda: self.b.users().labels().list(userId='me'))['labels']}
+        self.user_labels = {}
+        for lab in a_labels:
+            if lab['type'] != 'user':
+                continue
+            b_id = b_by_name.get(lab['name'])
+            if b_id is None:
+                if self.dry_run:
+                    continue
+                b_id = call(lambda: self.b.users().labels().create(
+                    userId='me', body={'name': lab['name']}))['id']
+                b_by_name[lab['name']] = b_id
+                log.info('created a label in B')
+            self.user_labels[lab['id']] = b_id
+
+    def to_b(self, a_label_ids):
+        out = set()
+        for lab in a_label_ids:
+            if lab in KEEP_SYSTEM:
+                out.add(lab)
+            elif lab in self.user_labels:
+                out.add(self.user_labels[lab])
+        return out
+
+    # ---- per-message actions ----
+
+    def trash_b(self, a_id):
+        b_id = self.b_id_for(a_id)
+        if b_id is None:
+            return
+        labels = self.b_labels(b_id)
+        if labels is None:
+            # B's copy is already gone; forget it, so a still-living message is mirrored again.
+            self.forget(a_id)
+            return
+        if 'TRASH' in labels:
+            return
+        self.write(lambda: self.b.users().messages().trash(userId='me', id=b_id))
+        self.stats['trashed'] += 1
+
+    def import_b(self, a_id, a_labels):
+        if self.dry_run:  # count it without downloading the message
+            self.stats['imported'] += 1
+            return
+        raw = call(lambda: self.a.users().messages().get(userId='me', id=a_id, format='raw'))['raw']
+        body = {'raw': raw, 'labelIds': sorted(self.to_b(a_labels))}
+        # insert, not import: import runs the account's delivery rules, and B forwards new mail to A.
+        try:
+            res = self.write(lambda: self.b.users().messages().insert(
+                userId='me', body=body, internalDateSource='dateHeader'))
+        except HttpError as err:
+            if err.resp.status != 400:
+                raise
+            # Messages missing a valid RFC 5322 Date header fail with 400 under dateHeader.
+            res = self.write(lambda: self.b.users().messages().insert(
+                userId='me', body=body, internalDateSource='receivedTime'))
+        if res is not None:
+            self.db.execute('INSERT OR REPLACE INTO msg VALUES (?, ?)', (a_id, res['id']))
+            self.db.commit()
+        self.stats['imported'] += 1
+
+    def sync_labels(self, a_labels, b_id, b_labels):
+        if 'TRASH' in b_labels and not (a_labels & DELETED_IN_A):
+            self.write(lambda: self.b.users().messages().untrash(userId='me', id=b_id))
+            b_labels.discard('TRASH')
+            self.stats['untrashed'] += 1
+        want = self.to_b(a_labels)
+        managed = KEEP_SYSTEM | set(self.user_labels.values())
+        add = sorted(want - b_labels)
+        remove = sorted((b_labels & managed) - want)
+        if add or remove:
+            body = {'addLabelIds': add, 'removeLabelIds': remove}
+            self.write(lambda: self.b.users().messages().modify(userId='me', id=b_id, body=body))
+            self.stats['relabelled'] += 1
+
+    def reconcile(self, a_id):
+        """Brings B's copy of one message in line with A's."""
+        try:
+            meta = call(lambda: self.a.users().messages().get(userId='me', id=a_id, format='minimal'))
+        except HttpError as err:
+            # 404: gone from A. 400 'Precondition check failed': Gmail refuses the lookup when the
+            # message went away during the scan. Either way the copy in B goes to Trash, which is
+            # reversible, and it comes back if the message reappears in A.
+            if err.resp.status in (400, 404):
+                log.warning('a message is no longer readable in A; its copy in B goes to Trash')
+                self.trash_b(a_id)
+                return
+            raise
+        a_labels = set(meta.get('labelIds', []))
+        if a_labels & DELETED_IN_A:
+            self.trash_b(a_id)
+            return
+        b_id = self.b_id_for(a_id)
+        b_labels = self.b_labels(b_id) if b_id is not None else None
+        if b_id is not None and b_labels is None:
+            # B's copy is gone (deleted by hand): forget it and mirror the message again.
+            log.warning("B's copy of a message is gone; mirroring it again")
+            if self.dry_run:
+                self.stats['imported'] += 1
+                return
+            self.forget(a_id)
+            b_id = None
+        if b_id is None:
+            if not (a_labels & SKIP_IN_A):
+                self.import_b(a_id, a_labels)
+            return
+        self.sync_labels(a_labels, b_id, b_labels)
+
+    def safe_reconcile(self, a_id):
+        self.processed += 1
+        if self.processed % 1000 == 0:
+            log.info('progress: %d messages checked; %s', self.processed, self.stats)
+        try:
+            self.reconcile(a_id)
+        except Exception:  # one message failing must not stop the rest; it is retried later
+            self.stats['errors'] += 1
+            log.exception('a message failed to sync')
+            # Saved, so the message is retried even if the run that failed is stopped.
+            if not self.dry_run:
+                self.db.execute('INSERT OR IGNORE INTO failed VALUES (?)', (a_id,))
+                self.db.commit()
+
+    def retry_failed(self):
+        """Retries every message that failed, including ones from earlier runs."""
+        still_failed = []
+        for (a_id,) in self.db.execute('SELECT a_id FROM failed').fetchall():
+            try:
+                self.reconcile(a_id)
+            except Exception:
+                log.warning('still failing after a retry: %s', a_id)
+                still_failed.append(a_id)
+                continue
+            if not self.dry_run:
+                self.db.execute('DELETE FROM failed WHERE a_id = ?', (a_id,))
+                self.db.commit()
+        return still_failed
+
+    # ---- whole-account passes ----
+
+    def incremental(self, start):
+        """Returns the newest history id and the IDs of the messages that changed since start."""
+        changed, page, newest = set(), None, start
+        while True:
+            resp = call(lambda: self.a.users().history().list(
+                userId='me', startHistoryId=start, pageToken=page))
+            for rec in resp.get('history', []):
+                for key in ('messagesAdded', 'messagesDeleted', 'labelsAdded', 'labelsRemoved'):
+                    for item in rec.get(key, []):
+                        changed.add(item['message']['id'])
+            newest = resp.get('historyId', newest)
+            page = resp.get('nextPageToken')
+            if not page:
+                return newest, changed
+
+    def full(self):
+        """Compares every message in A with B. Resumable: progress is saved page by page."""
+        start = self.meta('full_history') or None
+        if start is None:
+            start = str(call(lambda: self.a.users().getProfile(userId='me'))['historyId'])
+            self.set_meta('full_history', start)
+            self.set_meta('full_page', '')
+            if not self.dry_run:
+                self.db.execute('DELETE FROM listed')
+        page = self.meta('full_page') or None
+        listed = set()
+        while True:
+            resp = call(lambda: self.a.users().messages().list(
+                userId='me', includeSpamTrash=True, maxResults=500, pageToken=page))
+            for m in resp.get('messages', []):
+                listed.add(m['id'])
+                # Written page by page: the sweep below and a resumed pass need the full listing.
+                if not self.dry_run:
+                    self.db.execute('INSERT OR IGNORE INTO listed VALUES (?)', (m['id'],))
+                self.safe_reconcile(m['id'])
+            if not self.dry_run:
+                self.db.commit()
+            page = resp.get('nextPageToken')
+            self.set_meta('full_page', page or '')
+            if not page:
+                break
+        # Messages that failed are in the failed table, so they are retried without listing again.
+        # Mirrored messages that A no longer has at all: their copies go to B's Trash. A dry run
+        # reads the resume state from listed instead of writing its own.
+        if self.dry_run:
+            listed |= {row[0] for row in self.db.execute('SELECT a_id FROM listed')}
+            gone = [a_id for a_id in (r[0] for r in self.db.execute('SELECT a_id FROM msg'))
+                    if a_id not in listed]
+        else:
+            gone = [r[0] for r in self.db.execute(
+                'SELECT a_id FROM msg WHERE a_id NOT IN (SELECT a_id FROM listed)')]
+        if len(gone) > MAX_SWEEP_TRASH:
+            self.stats['errors'] += 1
+            self.aborted = True
+            log.error('%d mirrored messages are no longer in A; not trashing more than %d at once '
+                      '-- check what happened in A before clearing this and running again',
+                      len(gone), MAX_SWEEP_TRASH)
+            if not self.dry_run:
+                self.db.execute("DELETE FROM meta WHERE key IN ('full_history', 'full_page')")
+                self.db.execute('DELETE FROM listed')
+                self.db.commit()
+            return
+        for a_id in gone:
+            self.trash_b(a_id)
+        self.set_meta('history', start)
+        if not self.dry_run:
+            # A finished pass deletes its meta rows: an absent full_history means no pass is
+            # running. An empty-string marker here would make every later run a full pass.
+            self.db.execute("DELETE FROM meta WHERE key IN ('full_history', 'full_page')")
+            self.db.execute('DELETE FROM listed')
+            self.db.commit()
+
+    def full_mode(self):
+        """Whether a full pass is due: one is in progress, or no saved point exists yet.
+        A completed pass deletes its meta rows, so a present value always means in progress."""
+        return self.meta('full_history') is not None or self.meta('history') is None
+
+    def run(self):
+        self.refresh_labels()
+        if self.full_mode():
+            self.full()
+        else:
+            try:
+                newest, changed = self.incremental(self.meta('history'))
+            except HttpError as err:
+                if err.resp.status != 404:
+                    raise
+                log.warning('Gmail no longer has history from the saved point; comparing every message')
+                if not self.dry_run:
+                    self.db.execute("DELETE FROM meta WHERE key IN ('full_history', 'full_page')")
+                    self.db.commit()
+                self.full()
+            else:
+                for a_id in changed:
+                    self.safe_reconcile(a_id)
+                self.set_meta('history', newest)
+        pending = self.retry_failed()
+        log.info('pass done: %s', self.stats)
+        if pending:
+            log.error('%d message(s) still failing: %s', len(pending), ' '.join(pending))
+        return not pending and not self.aborted and not (self.dry_run and self.stats['errors'])
+
+
+def service(token_path):
+    with open(token_path) as f:
+        creds = Credentials.from_authorized_user_info(json.load(f))
+    return build('gmail', 'v1', credentials=creds, cache_discovery=False)
+
+
+def main():
+    ap = argparse.ArgumentParser(description='One-way mirror of Gmail account A into account B.')
+    ap.add_argument('--dry-run', action='store_true', help='read everything, write nothing')
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+
+    creds_dir = os.environ['CREDENTIALS_DIRECTORY']
+    state_dir = os.environ['STATE_DIRECTORY']
+    a = service(os.path.join(creds_dir, 'a.json'))
+    b = service(os.path.join(creds_dir, 'b.json'))
+    db = sqlite3.connect(os.path.join(state_dir, 'state.sqlite3'))
+    db.executescript(SCHEMA)
+
+    mirror = Mirror(a, b, db, args.dry_run)
+    ok = mirror.run()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+    main()

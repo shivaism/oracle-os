@@ -1,0 +1,20 @@
+# msmtp configuration for the VM's alert email. Copy to /etc/vm-health/msmtprc (mode 0600)
+# and replace both <your-gmail-address> placeholders. The app password is decrypted at send time
+# from /etc/vm-health/gmail_app_password.cred.
+
+defaults
+auth on
+tls on
+tls_starttls on
+tls_trust_file /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem
+timeout 30
+syslog on
+
+account gmail
+host smtp.gmail.com
+port 587
+from <your-gmail-address>
+user <your-gmail-address>
+passwordeval systemd-creds decrypt --name=gmail_app_password /etc/vm-health/gmail_app_password.cred -
+
+account default : gmail

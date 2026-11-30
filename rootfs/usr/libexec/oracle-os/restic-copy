@@ -1,0 +1,30 @@
+#!/bin/bash
+# Copies the homelab's restic repository from Google Drive (Account C) to this VM, as the raw
+# encrypted files. The VM never holds the repository password, so a compromised VM can't read
+# the backups. Runs daily from restic-copy.timer.
+#
+# Files deleted from the copy aren't lost at once: they move to a dated folder, kept for 30
+# days. --max-delete stops a run that would remove too much, such as an empty or unreadable
+# source, before it touches the copy.
+set -euo pipefail
+
+src="homelab-oracle:Backups"
+dest=/var/srv/state/restic-copy
+trash=/var/srv/state/restic-copy-deleted
+# rclone saves refreshed Drive tokens back to its config, and the credential is read-only, so
+# work on a copy in /run (tmpfs), which systemd wipes when the job ends.
+config="$RUNTIME_DIRECTORY/rclone.conf"
+install -m 0600 "$CREDENTIALS_DIRECTORY/rclone.conf" "$config"
+
+rclone sync "$src" "$dest" \
+    --config "$config" \
+    --backup-dir "$trash/$(date -u +%F)" \
+    --max-delete 1000 \
+    --fast-list \
+    --log-level INFO
+
+# Check the copy against the source, by hash. --one-way: extra files on the VM are fine.
+rclone check "$src" "$dest" --config "$config" --one-way --fast-list --log-level NOTICE
+
+# Drop trash older than 30 days.
+find "$trash" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf -- {} + 2>/dev/null || true

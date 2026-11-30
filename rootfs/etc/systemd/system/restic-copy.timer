@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy the restic repository from Drive to the VM daily
+
+[Timer]
+# 03:00 UTC is 12:00 KST, after homelab's 02:00 KST restic backup finishes.
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

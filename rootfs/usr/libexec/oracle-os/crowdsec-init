@@ -1,0 +1,44 @@
+#!/bin/bash
+# One-time runtime setup for CrowdSec on first boot: registers the local machine,
+# installs and upgrades the sshd collection, ensures OpenSSH 9.8+ sshd-session logs
+# are matched, registers vps-firewall-bouncer, and writes the .initialized sentinel.
+set -euo pipefail
+
+marker=/var/lib/crowdsec/.initialized
+[ ! -e "$marker" ] || exit 0
+
+install -d -m 0755 /var/lib/crowdsec /var/lib/crowdsec/hub
+install -d -m 0700 /var/lib/crowdsec/data
+
+# Register local machine and ensure crowdsec LAPI is running.
+if [ ! -s /etc/crowdsec/local_api_credentials.yaml ] || ! grep -q '^password: .' /etc/crowdsec/local_api_credentials.yaml; then
+    cscli machines add -a --force
+fi
+systemctl start crowdsec.service
+for _ in $(seq 1 30); do
+    systemctl is-active --quiet crowdsec.service && break
+    sleep 2
+done
+systemctl is-active --quiet crowdsec.service
+
+cscli hub update
+cscli collections install crowdsecurity/sshd --force
+cscli hub upgrade
+
+sshd_parser=/etc/crowdsec/parsers/s01-parse/sshd-logs.yaml
+if [ -f "$sshd_parser" ] && ! grep -q 'sshd-session' "$sshd_parser"; then
+    sed -i "s|evt.Parsed.program == 'sshd'|evt.Parsed.program in ['sshd', 'sshd-session']|" "$sshd_parser"
+fi
+
+systemctl restart crowdsec.service
+for _ in $(seq 1 30); do
+    systemctl is-active --quiet crowdsec.service && break
+    sleep 2
+done
+
+cscli bouncers delete vps-firewall-bouncer -f 2>/dev/null || true
+key="$(cscli bouncers add vps-firewall-bouncer -o raw)"
+sed -i "s|^api_key:.*|api_key: $key|" /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
+systemctl restart crowdsec-firewall-bouncer.service
+
+touch "$marker"

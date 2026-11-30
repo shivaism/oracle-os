@@ -1,0 +1,8 @@
+# Allowlist: nothing enters the Docker build context except rootfs/, build-deps/, and Containerfile.
+*
+!rootfs/
+!build-deps/
+build-deps/**/.git
+!Containerfile
+**/__pycache__/
+**/*.py[cod]

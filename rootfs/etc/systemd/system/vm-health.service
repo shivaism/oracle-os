@@ -1,0 +1,8 @@
+[Unit]
+Description=Hourly health check for the VM, with alerts and a heartbeat
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/oracle-os/vm-health
+# logger and systemctl use AF_UNIX; curl and msmtp use AF_INET; wg uses AF_NETLINK.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

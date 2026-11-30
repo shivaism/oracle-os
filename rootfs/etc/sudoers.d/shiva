@@ -1,0 +1,2 @@
+# Passwordless sudo for the admin account, matching homelab-os. SSH access is key-only.
+shiva ALL=(ALL) NOPASSWD: ALL

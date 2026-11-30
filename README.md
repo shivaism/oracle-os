@@ -1,0 +1,206 @@
+# oracle-os
+
+Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Free Ampere A1 VPS in Chuncheon (`ap-chuncheon-1`), built and published to GitHub Container Registry (`ghcr.io/shivaism/oracle-os:stable`).
+
+## Contents
+
+- [Overview](#overview) — [Free-Tier Budget](#free-tier-budget) · [Repository Layout](#repository-layout)
+- [Installation](#installation) — [OCI Seed Import](#oci-seed-import) · [First-Boot Setup](#first-boot-setup)
+- [Backups](#backups) — [Google Accounts](#google-accounts) · [Restic Copy](#restic-copy) · [Account Mirrors](#account-mirrors)
+- [Monitoring](#monitoring) — [Alerts](#alerts) · [Scheduled Tasks](#scheduled-tasks)
+- [Maintenance](#maintenance) — [Upgrades and Rollback](#upgrades-and-rollback) · [Image Builds](#image-builds) · [Recovery](#recovery)
+- [Network](#network) — [WireGuard](#wireguard) · [State and Peers](#state-and-peers)
+
+---
+
+## Overview
+
+`oracle-os` defines the Oracle VM declaratively in git as a signed Fedora `bootc` image (`quay.io/fedora/fedora-bootc:latest`), eliminating live package drift and `cloud-init` bootstrapping:
+
+- **Declarative & tested:** Every OS change goes through `shellcheck`, Python/bash unit tests, container `smoke-test.sh`, and Cosign v2 signing before publishing.
+- **Atomic upgrades & self-healing rollback:** Daily builds at `17:00 UTC` apply automatically in the `19:00 UTC` quiet window via `oracle-upgrade`, and `greenboot` rolls back automatically to the previous deployment if boot-critical services fail.
+- **Zero secrets in the repo:** Encrypted `systemd-creds` tokens (`/etc/*/*.cred`), alerting settings (`/etc/vm-health/`), and `/var/lib/systemd/credential.secret` live on the VM only (with `credential.secret` backed up in Vaultwarden). Persistent state lives on a 50 GB block volume labelled `state` mounted at `/var/srv/state` (`nofail`).
+
+### Free-Tier Budget
+
+| Resource | Always Free Limit | Allocation |
+|---|---|---|
+| A1 Flex compute | 2 OCPU and 12 GB across all A1 instances | One instance (`2 OCPU`, `12 GB`) |
+| Block storage | 200 GB across all volumes | Boot volume (`50 GB`) + `state` volume (`50 GB`) |
+| Outbound data | 10 TB per month | Mostly inbound restic sync and low-volume mirrors |
+
+### Repository Layout
+
+| Path | Purpose |
+|---|---|
+| `Containerfile` | Base OS (`fedora-bootc:latest`), CrowdSec RPM repo, packages, Fish/terminfo copy, `bootc container lint` |
+| `rootfs/usr/lib/sysusers.d/oracle-os.conf` | Pinned UIDs (`shiva:1000`, `repo-copy:911`, `contacts-mirror:912`, `gmail-mirror:913`, `homelab-status:914`) |
+| `rootfs/usr/lib/tmpfiles.d/oracle-os.conf` | `/var/home/shiva`, `/var/lib/{vm-health,crowdsec}`, and `/etc/<job>` directories |
+| `rootfs/etc/sysconfig/nftables.conf` | Baseline host firewall (`table inet vps`: SSH `22/tcp`, established/loopback/ICMP) |
+| `rootfs/etc/ssh/`, `rootfs/usr/share/oracle-os/` | `sshd` policy, authorised public keys, and `msmtprc.example` |
+| `rootfs/etc/containers/` | Cosign signature policy, public key, and `registries.d` attachment config |
+| `rootfs/etc/greenboot/` | Boot-critical health check (`50-oracle-services.sh`) and failure marker (`red.d`) |
+| `rootfs/etc/systemd/system/` | Units, timers, `var-srv-state.mount`, `oracle-state-dirs`, `vps-wireguard`, masked `boot.automount` |
+| `rootfs/usr/libexec/oracle-os/` | `lib.sh`, `oracle-state-dirs`, `vps-wireguard`, `crowdsec-init`, `oracle-upgrade`, `vm-health`, mirror jobs |
+| `tools/mirror-auth` | Mac-side Google OAuth token generator for Gmail and Contacts mirrors |
+| `.github/workflows/`, `scripts/` | Lint, native `arm64` build/sign/publish, one-time `seed-qcow2` workflow, smoke and unit tests |
+
+---
+
+## Installation
+
+### OCI Seed Import
+
+1. Run `.github/workflows/seed-qcow2.yml` (`workflow_dispatch`) and download `oracle-os-seed-arm64-qcow2` (`disk.qcow2`).
+2. Upload `disk.qcow2` to an OCI Object Storage bucket (keep it in the bucket so the custom image can be re-imported anytime).
+3. Import as an OCI Custom Image:
+   - **Architecture:** `aarch64` / `VM.Standard.A1.Flex`
+   - **Launch Mode:** `UEFI_64`, `PARAVIRTUALIZED` networking/volumes
+4. Launch an A1 Flex instance (`2 OCPU`, `12 GB`, 50 GB boot volume), assign a reserved public IP, and attach the 50 GB `state` block volume (`PARAVIRTUALIZED`). In the VCN security list, allow ingress TCP `22` plus UDP `47123` and `47124` for WireGuard.
+
+### First-Boot Setup
+
+- For a **brand-new** `state` volume only, format with `sudo mkfs.ext4 -L state /dev/<device>` (**never** format an existing `state` volume) and reboot or run `sudo systemctl start var-srv-state.mount oracle-state-dirs.service`.
+- If the seed image has aged, run `sudo oracle-upgrade` to converge to current `:stable`.
+- Verify base state:
+  ```bash
+  df -h /
+  bootc status
+  findmnt /var/srv/state
+  sudo nft list table inet vps
+  systemctl --failed --no-legend
+  sudo ausearch -m avc -ts boot
+  sudo cscli bouncers list
+  ```
+
+---
+
+## Backups
+
+### Google Accounts
+
+| Account | Role on VM | Token Filename |
+|---|---|---|
+| **Main Account** | Source personal Drive, Gmail, and Contacts (`read-only` for Gmail/Contacts) | `a.json` |
+| **Mirror Account** | Destination Drive, Gmail, and Contacts mirror (`gmail.modify` / `contacts` scopes) | `b.json` |
+| **Backup Account** | Holds homelab's encrypted restic repository (`Backups/`) | `rclone.conf` |
+
+### Restic Copy
+
+`restic-copy` (`restic-copy.timer`, daily `03:00 UTC`) pulls the raw encrypted restic repository from Backup Account's Drive into `/var/srv/state/restic-copy` (holding only ciphertext, never the restic password). Deleted files move to `/var/srv/state/restic-copy-deleted` for 30 days.
+
+### Account Mirrors
+
+Each mirror (`drive-mirror`, `contacts-mirror`, `gmail-mirror`) runs under its own unit, user, and `systemd-creds` encrypted tokens (test safely with `--dry-run`):
+
+- **Drive (`drive-mirror.timer`, `04:00 UTC`):** One-way `rclone sync` from Main Account to Mirror Account (`drive.file` scope).
+- **Contacts (`contacts-mirror.timer`, `05:00 UTC`):** Syncs Main Account contacts and groups into Mirror Account.
+- **Gmail (`gmail-mirror.timer`, `06:00 UTC`):** Replays Main Account Gmail history into Mirror Account (`gmail.modify` moves deletions to Trash; sweep aborts if >1,000 messages disappear at once).
+
+<details>
+<summary>One-time setup: generating and encrypting credentials</summary>
+
+1. On your Mac, generate OAuth tokens with `tools/mirror-auth` (`python3 tools/mirror-auth --client client.json --scope <scope> --out <file>.json`) and standalone `rclone` configs for `drive-mirror` and `repo-copy`. Delete local plaintext files after encrypting them onto the VM.
+2. On the VM, encrypt every token with `--with-key=host` (A1 shapes have no TPM):
+   ```bash
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=a.json - /etc/gmail-mirror/a.json.cred && unset TOKEN
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=b.json - /etc/gmail-mirror/b.json.cred && unset TOKEN
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=a.json - /etc/contacts-mirror/a.json.cred && unset TOKEN
+   read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=b.json - /etc/contacts-mirror/b.json.cred && unset TOKEN
+   read -rs CONF && printf %s "$CONF" | sudo systemd-creds encrypt --with-key=host --name=rclone.conf - /etc/drive-mirror/rclone.conf.cred && unset CONF
+   read -rs CONF && printf %s "$CONF" | sudo systemd-creds encrypt --with-key=host --name=rclone.conf - /etc/repo-copy/rclone.conf.cred && unset CONF
+   ```
+3. Back up `/var/lib/systemd/credential.secret` as a binary attachment in Vaultwarden along with its SHA-256 hash.
+
+</details>
+
+---
+
+## Monitoring
+
+### Alerts
+
+- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/`, `/boot`, `/var/srv/state`), `crowdsec` + `crowdsec-firewall-bouncer`, enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
+- **CrowdSec & `homelab-digest` security summary:** `crowdsec` reads `sshd.service` from `journalctl`, enforces bans via `crowdsec-firewall-bouncer-nftables`, and `vm-health` writes `/run/vm-health/security.txt` for restricted SSH user `homelab-status`.
+
+<details>
+<summary>One-time setup: email alerts and heartbeat</summary>
+
+```bash
+read -rs APP_PASSWORD && printf %s "$APP_PASSWORD" | sudo systemd-creds encrypt --with-key=host \
+  --name=gmail_app_password - /etc/vm-health/gmail_app_password.cred && unset APP_PASSWORD
+sudo install -m 0600 /usr/share/oracle-os/mail/msmtprc.example /etc/vm-health/msmtprc
+sudoedit /etc/vm-health/msmtprc
+sudo sh -c 'umask 077; echo "<recipient>" > /etc/vm-health/alert-email'
+read -rs HC_URL && sudo sh -c 'umask 077; printf "%s\n" "$0" > /etc/vm-health/heartbeat-url' "$HC_URL"; unset HC_URL
+sudo /usr/libexec/oracle-os/vm-health
+```
+
+</details>
+
+### Scheduled Tasks
+
+All timer schedules are in UTC (`KST` = `UTC+9`):
+
+| When (UTC [KST]) | Unit | Notes |
+|---|---|---|
+| Hourly `:00` | `vm-health.timer` | Host, timers, bootc/greenboot checks, security summary, heartbeat |
+| Daily `03:00` `[12:00]` | `restic-copy.timer` | Pulls encrypted restic repo from Backup Account |
+| Daily `04:00` `[13:00]` | `drive-mirror.timer` | One-way Drive mirror (`Main Account` -> `Mirror Account`) |
+| Daily `05:00` `[14:00]` | `contacts-mirror.timer` | One-way Contacts mirror (`Main Account` -> `Mirror Account`) |
+| Daily `06:00` `[15:00]` | `gmail-mirror.timer` | One-way Gmail mirror (`Main Account` -> `Mirror Account`) |
+| Daily `19:00` `[04:00]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended`; reboots only when `:stable` changed |
+
+---
+
+## Maintenance
+
+### Upgrades and Rollback
+
+```bash
+sudo oracle-upgrade                                        # check :stable arm64 digest, stage, finalise /boot, reboot
+bootc status                                               # booted, staged, and rollback deployments
+sudo bootc rollback && sudo systemctl reboot               # roll back to previous deployment
+sudo bootc switch ghcr.io/shivaism/oracle-os:sha-<commit>  # pin a specific signed build
+```
+
+`boot.automount` is masked (`/dev/null`) and `oracle-upgrade` runs `ostree admin finalize-staged` before rebooting so staged upgrades are never dropped at shutdown. `greenboot` checks `sshd.service`, `chronyd.service`, and (only when `/var/srv/state` is mounted and configured) `wg-quick@wg-home.service`.
+
+### Image Builds
+
+- `.github/workflows/build.yml` runs on free `ubuntu-24.04-arm` runners on push/PR and daily (`17:00 UTC`, no cache), tracks `quay.io/fedora/fedora-bootc:latest`, gates publishes with `scripts/smoke-test.sh`, skips unchanged images via `scripts/image-fingerprint.sh`, and signs published digests with Cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD`, public key at `rootfs/etc/containers/oracle-image-signing.pub`).
+- `.github/workflows/lint.yml` runs `shellcheck`, Python unit tests, WireGuard/upgrade/`vm-health` tests, `scripts/check-docs.sh`, and `actionlint`.
+
+### Recovery
+
+1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
+2. Restore `/var/lib/systemd/credential.secret` (`sudo install -o root -g root -m 0400 ./credential.secret /var/lib/systemd/credential.secret`) **before** restoring `/etc/*/*.cred` and `/etc/vm-health/*`.
+3. Update `/root/.ssh/known_hosts` on `homelab` for `oracle-status` and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
+
+---
+
+## Network
+
+### WireGuard
+
+The VM terminates client remote access (`wg-clients`) and forwards allowed flows over `wg-home` to the home router's `vpn` interface:
+
+| Interface | Address | Port | Role |
+|---|---|---|---|
+| `wg-clients` | `<vm-client-address>/24` | UDP `47123` | Client devices |
+| `wg-home` | `<vm-tunnel-address>/30` | UDP `47124` | Site-to-site tunnel to home router |
+
+### State and Peers
+
+WireGuard configs and keys live root-only in `/var/srv/state/wireguard/` (labelled `etc_t` via `file_contexts.local` and symlinked into `/etc/wireguard/`). `vps-wireguard.service` renders `table inet vps` atomically from `network.env` and `routes` on every boot (falling back to the default-route interface if `EGRESS_IFACE` changed across hardware or OS migrations):
+
+```env
+CLIENT_ADDRESS=<vm-client-address>/24
+CLIENT_SUBNET=<vpn-client-subnet>
+CLIENT_PORT=47123
+TUNNEL_ADDRESS=<vm-tunnel-address>/30
+TUNNEL_PORT=47124
+EGRESS_IFACE=<egress-interface>
+```
+
+Each line in `/var/srv/state/wireguard/routes` has the form `<destination> <port> <proto> [source]`. After editing `routes` or `network.env`, run `sudo vps-wireguard`.

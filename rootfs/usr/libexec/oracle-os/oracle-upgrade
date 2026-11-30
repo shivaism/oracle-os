@@ -1,0 +1,136 @@
+#!/bin/bash
+# Upgrades to the image that :stable points to now, checks that bootc queued that exact
+# arm64 digest, finalises /boot while rw, records upgrade-expect, and reboots. Run as root.
+set -uo pipefail
+
+# shellcheck source=/dev/null
+source "${ORACLE_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
+
+STATE="${ORACLE_HEALTH_STATE:-/var/lib/vm-health}"
+OSTREE_STAGED="${ORACLE_OSTREE_STAGED:-/run/ostree/staged-deployment}"
+IMAGE="${ORACLE_IMAGE:-shivaism/oracle-os}"
+
+unattended=0
+case "${#}:${1:-}" in
+    0:) ;;
+    1:--unattended) unattended=1 ;;
+    *) echo "usage: oracle-upgrade [--unattended]" >&2; exit 2 ;;
+esac
+
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
+tmp=""
+hdr=""
+staged=0
+trap 'rm -f "$tmp" "$hdr"' EXIT
+trap 'printf "\n"; if [ "$staged" = 1 ]; then say "Cancelled. The upgrade stays queued and applies at the next boot."; else say "Cancelled."; fi; exit 130' INT
+
+say "Step 1/4: finding the target"
+current="$(booted_digest)"
+say "Booted now: $current"
+
+token="$(curl --proto '=https' --proto-redir '=https' -fsS -m 30 \
+    "https://ghcr.io/token?scope=repository:${IMAGE}:pull" |
+    jq -re .token 2>/dev/null)" || {
+    say "Could not get a registry token. Nothing changed."; exit 1; }
+
+hdr="$(mktemp)"
+manifest="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+    curl --proto '=https' --proto-redir '=https' -fsS -m 60 -K - -D "$hdr" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/${IMAGE}/manifests/stable")" || {
+    say "Could not read :stable. Nothing changed."; exit 1; }
+
+want="$(printf '%s' "$manifest" | jq -re '.manifests? // empty
+    | map(select(.platform.architecture == "arm64"))
+    | .[0].digest // empty' 2>/dev/null || true)"
+if [ -z "$want" ]; then
+    want="$(awk 'tolower($1) == "docker-content-digest:" { gsub(/\r/, "", $2); print $2; exit }' "$hdr")"
+fi
+case "$want" in
+    sha256:[0-9a-f]*) ;;
+    *) say "No arm64 image digest in :stable. Nothing changed."; exit 1 ;;
+esac
+say "Target (arm64 image in :stable): $want"
+
+if [ "$current" = "$want" ]; then
+    say "Already on the target. Nothing to do."
+    exit 0
+fi
+
+say "Step 2/4: running bootc upgrade. Its output follows."
+tmp="$(mktemp)"
+bootc upgrade 2>&1 | tee "$tmp"
+rc="${PIPESTATUS[0]}"
+if [ "$rc" -ne 0 ]; then
+    say "bootc upgrade failed (exit $rc). Nothing is queued. Check the output above."
+    exit 1
+fi
+queued="$(staged_digest)"
+if [ -z "$queued" ]; then
+    queued="$(grep -o 'Digest: sha256:[0-9a-f]*' "$tmp" | tail -1 | cut -d' ' -f2 || true)"
+fi
+
+say "Step 3/4: checking the queued image"
+say "bootc queued: ${queued:-nothing}"
+say "Target:       $want"
+if [ "$queued" != "$want" ]; then
+    say "MISMATCH. Not rebooting. Check 'sudo bootc status' before trying again."
+    exit 1
+fi
+staged=1
+say "OK: the queued image is the target."
+
+say "Step 4/4: finalise, check the default, and reboot"
+mount -o remount,rw /boot 2>/dev/null || true
+if [ -e "$OSTREE_STAGED" ]; then
+    say "Finalising the staged image (ostree admin finalize-staged)"
+    ostree admin finalize-staged || { say "Could not finalise the staged image. Not rebooting."; exit 1; }
+else
+    say "Staged image already finalised into a pending deployment."
+fi
+
+deployment_index() {
+    ostree admin status | awk -v want="$1" '
+        {
+            n = split($0, w, /[ \t]+/)
+            for (k = 1; k <= n; k++)
+                if (w[k] ~ /^[0-9a-f]{64}\.[0-9]+$/) {
+                    i++
+                    if (want == "pending" && /\(pending\)/) { print i - 1; exit }
+                    break
+                }
+        }'
+}
+pending="$(deployment_index pending)"
+if [ -z "$pending" ]; then
+    say "No pending deployment found. Not rebooting."
+    exit 1
+fi
+if [ "$pending" != "0" ]; then
+    say "Making the new deployment the default: index $pending"
+    ostree admin set-default "$pending" || { say "set-default failed. Not rebooting."; exit 1; }
+fi
+if [ "$(deployment_index pending)" != "0" ]; then
+    say "The new deployment isn't the default. Not rebooting."
+    exit 1
+fi
+say "The new deployment is the default (index 0)."
+
+mkdir -p "$STATE"
+printf '%s\n' "$want" > "$STATE/upgrade-expect"
+say "Recorded the expected digest for the boot-time check."
+if [ -t 0 ] && [ "$unattended" = 0 ]; then
+    say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
+    for i in $(seq 10 -1 1); do
+        printf '\r  %2d...' "$i"
+        if read -r -t 1 _; then
+            break
+        fi
+    done
+    printf '\n'
+else
+    say "Waiting 10 seconds before rebooting (no countdown: unattended or no terminal)."
+    sleep 10
+fi
+say "Rebooting now. Your SSH session will drop, and the VM should be back in a few minutes."
+systemctl reboot

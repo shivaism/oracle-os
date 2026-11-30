@@ -1,0 +1,13 @@
+[Unit]
+Description=One-time CrowdSec hub setup and firewall bouncer registration
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service
+Before=crowdsec-firewall-bouncer.service
+ConditionPathExists=!/var/lib/crowdsec/.initialized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/oracle-os/crowdsec-init
+
+[Install]
+WantedBy=multi-user.target

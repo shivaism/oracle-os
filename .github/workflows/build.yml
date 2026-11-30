@@ -1,0 +1,209 @@
+name: Build bootc OS image
+
+on:
+  pull_request:
+    paths-ignore:
+      - "**.md"
+      - "scripts/test-*.sh"
+      - "scripts/test_*.py"
+      - "scripts/check-docs.sh"
+      - "tools/**"
+      - ".github/workflows/lint.yml"
+      - ".github/workflows/seed-qcow2.yml"
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "scripts/test-*.sh"
+      - "scripts/test_*.py"
+      - "scripts/check-docs.sh"
+      - "tools/**"
+      - ".github/workflows/lint.yml"
+      - ".github/workflows/seed-qcow2.yml"
+  # Daily security-driven rebuild at 17:00 UTC (2h before the 19:00 UTC VM upgrade window).
+  schedule:
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even if the image contents are unchanged"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-os-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Checkout client-setup shell configs
+        id: client_setup
+        if: github.event.pull_request.head.repo.fork != true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: shivaism/client-setup
+          ssh-key: ${{ secrets.CLIENT_SETUP_DEPLOY_KEY }}
+          path: build-deps/client-setup
+
+      - name: Stub client-setup for fork PRs
+        if: steps.client_setup.outcome == 'skipped'
+        run: |
+          mkdir -p build-deps/client-setup/shared/fish/{conf.d,functions,completions} build-deps/client-setup/shared/terminfo
+          : > build-deps/client-setup/shared/fish/config.fish
+          : > build-deps/client-setup/shared/fish/conf.d/_tide_init.fish
+          : > build-deps/client-setup/shared/fish/functions/fish_prompt.fish
+          printf 'xterm-ghostty|Ghostty stub,\n' > build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo
+
+      - name: Compute image name
+        run: |
+          {
+            echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os"
+            echo "SHORT_SHA=${GITHUB_SHA::7}"
+            if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}-$(date -u +%Y%m%d)"
+            else
+              echo "VERSION_TAG=sha-${GITHUB_SHA::7}"
+            fi
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build image locally
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./Containerfile
+          load: true
+          push: false
+          tags: oracle-os:candidate
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+
+      - name: Smoke test
+        run: |-
+          ORACLE_SCOPE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os" \
+            scripts/smoke-test.sh oracle-os:candidate
+
+      - name: Fingerprint image contents
+        run: |
+          scripts/image-fingerprint.sh --list oracle-os:candidate > "$RUNNER_TEMP/fingerprint-files.txt"
+          printf 'hostname-file %s\n' "$(sha256sum rootfs/etc/hostname | cut -d' ' -f1)" \
+            >> "$RUNNER_TEMP/fingerprint-files.txt"
+          echo "FINGERPRINT=$(sha256sum "$RUNNER_TEMP/fingerprint-files.txt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+
+      - name: Upload fingerprint file list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fingerprint-files-${{ env.SHORT_SHA }}
+          path: ${{ runner.temp }}/fingerprint-files.txt
+          retention-days: 14
+
+      - name: Package changes since the last main build
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          scripts/package-diff.sh "$RUNNER_TEMP/fingerprint-files.txt" > "$RUNNER_TEMP/package-diff.md" || true
+          {
+            echo "### Package changes"
+            cat "$RUNNER_TEMP/package-diff.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Decide whether to publish
+        id: decide
+        env:
+          FORCE: ${{ inputs.force }}
+          EVENT: ${{ github.event_name }}
+          ON_MAIN: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          publish=false
+          reason=""
+          label='org.oracle-os.image-fingerprint'
+
+          if [ "$EVENT" = "pull_request" ]; then
+            reason="pull requests never publish"
+          elif [ "$ON_MAIN" != "true" ]; then
+            reason="only main publishes"
+          elif [ "$EVENT" = "workflow_dispatch" ] && [ "$FORCE" = "true" ]; then
+            publish=true
+            reason="forced by workflow input"
+          else
+            published=""
+            if command -v skopeo >/dev/null 2>&1; then
+              published="$(skopeo inspect --format "{{ index .Labels \"$label\" }}" "docker://$IMAGE:stable" 2>/dev/null || true)"
+            fi
+            if [ -z "$published" ]; then
+              published="$(docker buildx imagetools inspect "$IMAGE:stable" \
+                --format "{{ index .Image.Config.Labels \"$label\" }}" 2>/dev/null || true)"
+            fi
+            [ "$published" = "<no value>" ] && published=""
+            if [ -n "$published" ] && [ "$published" = "$FINGERPRINT" ]; then
+              reason="image contents unchanged since the published :stable"
+            else
+              publish=true
+              reason="image contents changed, or no published fingerprint found"
+            fi
+          fi
+
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Decision: publish=$publish ($reason)"
+          {
+            echo "### Image publish"
+            echo "- Publish: \`$publish\`"
+            echo "- Reason: $reason"
+            echo "- Fingerprint: \`$FINGERPRINT\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in to GitHub Container Registry
+        if: steps.decide.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        if: steps.decide.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v2.6.5'
+
+      - name: Label and publish image
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: |
+          printf 'FROM oracle-os:candidate\nLABEL org.oracle-os.image-fingerprint=%s\n' "$FINGERPRINT" \
+            | docker build -t oracle-os:labelled -
+          scripts/publish-image.sh oracle-os:labelled "$IMAGE" "$VERSION_TAG" stable
+
+      - name: Notify on publish
+        if: steps.decide.outputs.publish == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ -z "$NTFY_TOPIC" ]; then
+            echo "NTFY_TOPIC is not set; skipping the notification."
+            exit 0
+          fi
+          curl -fsS -H "Title: oracle-os published" \
+            -d "New :stable image ($SHORT_SHA). The VM applies it daily at 19:00 UTC." \
+            "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || echo "notification failed"
