@@ -13,7 +13,6 @@ repo_gpgcheck=1
 gpgcheck=1
 enabled=1
 gpgkey=https://packagecloud.io/crowdsec/crowdsec/gpgkey
-       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-EDE2C695EC9A5A5C.pub.gpg
        https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg
        https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg
 sslverify=1
