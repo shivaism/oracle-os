@@ -21,6 +21,13 @@ ensure_owned_dir "$state/gmail-mirror" 0700 gmail-mirror
 ensure_owned_dir "$state/restic-copy" 0750 repo-copy
 ensure_owned_dir "$state/restic-copy-deleted" 0750 repo-copy
 
+# SELinux: label the volume once (files written by the old Ubuntu system carry no SELinux
+# xattrs), then rely on parent-directory inheritance for new files and re-check per boot
+# only the wireguard subtree, which carries the custom file_contexts.local rule.
 if command -v restorecon >/dev/null 2>&1; then
-    restorecon -R "$state" 2>/dev/null || true
+    if [ ! -e "$state/.selinux-relabelled" ]; then
+        restorecon -R "$state" 2>/dev/null || true
+        : > "$state/.selinux-relabelled"
+    fi
+    restorecon -R "$state/wireguard" 2>/dev/null || true
 fi

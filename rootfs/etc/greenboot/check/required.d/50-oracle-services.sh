@@ -1,6 +1,8 @@
 #!/bin/bash
-# Greenboot required checks. Keep them strictly to boot-critical services so a failed
-# mirror job or unattached nofail state volume never rolls back a good OS image.
+# Greenboot required checks. Keep them strictly to boot-critical services whose failures
+# point at image regressions: WireGuard configs live on the state volume and mirror jobs
+# fail for their own reasons, so neither may roll back a good OS image — vm-health alerts
+# on failed units instead.
 set -u
 
 failed=0
@@ -17,10 +19,5 @@ wait_active() {
 
 wait_active sshd.service
 wait_active chronyd.service
-
-# /var/srv/state is optional (nofail). Only require wg-home when the volume and config exist.
-if mountpoint -q /var/srv/state && [ -f /var/srv/state/wireguard/wg-home.conf ]; then
-    wait_active wg-quick@wg-home.service
-fi
 
 exit "$failed"

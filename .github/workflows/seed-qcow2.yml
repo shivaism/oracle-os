@@ -19,6 +19,21 @@ jobs:
       contents: read
       packages: read
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: 'v2.6.5'
+
+      - name: Verify the published image signature before baking it
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          cosign verify --key rootfs/etc/containers/oracle-image-signing.pub \
+            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}" >/dev/null
+
       - name: Install podman
         run: |
           sudo apt-get update -q
@@ -54,9 +69,14 @@ jobs:
             "$image"
           sudo chown -R "$USER:$USER" output
 
+      - name: Checksum the seed image
+        run: sha256sum output/qcow2/disk.qcow2 | tee output/qcow2/disk.qcow2.sha256
+
       - name: Upload qcow2 seed artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oracle-os-seed-arm64-qcow2
-          path: output/qcow2/disk.qcow2
+          path: |
+            output/qcow2/disk.qcow2
+            output/qcow2/disk.qcow2.sha256
           retention-days: 7
