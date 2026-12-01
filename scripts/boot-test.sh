@@ -21,6 +21,10 @@ disk="${1:?usage: boot-test.sh <disk.qcow2> [timeout-seconds]}"
 timeout_s="${2:-1500}"
 port="${BOOT_TEST_PORT:-22222}"
 firmware="${BOOT_TEST_FIRMWARE:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}"
+# -cpu max emulates pointer authentication, which is very slow under TCG; a plain Cortex-A72
+# (what a Raspberry Pi 4 has) boots the Fedora kernel and is much faster. KVM ignores the model
+# difference for our purposes.
+cpu="${BOOT_TEST_CPU:-cortex-a72}"
 
 work="$(mktemp -d)"
 log="$work/console.log"
@@ -43,7 +47,7 @@ fail() {
 truncate -s 128M "$work/state.img"
 mkfs.ext4 -q -L state "$work/state.img"
 qemu-system-aarch64 \
-    -machine virt,gic-version=max -accel kvm -accel tcg -cpu max -m 4096 -smp 4 \
+    -machine virt,gic-version=max -accel kvm -accel tcg -cpu "$cpu" -m 4096 -smp 4 \
     -bios "$firmware" \
     -display none -monitor none -serial "file:$log" \
     -snapshot \
