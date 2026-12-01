@@ -30,6 +30,10 @@ on:
         description: "Publish even if the image contents are unchanged"
         type: boolean
         default: false
+      skip_boot_test:
+        description: "Promote :stable without the QEMU boot test (emergency use only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -185,7 +189,9 @@ jobs:
         with:
           cosign-release: 'v2.6.5'
 
-      - name: Label and publish image
+      # The candidate is pushed and signed under its version tag only. :stable moves after the
+      # boot test below, so an image that builds but does not boot is never what the VM follows.
+      - name: Label, push, and sign the candidate
         if: steps.decide.outputs.publish == 'true'
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
@@ -193,7 +199,40 @@ jobs:
         run: |
           printf 'FROM oracle-os:candidate\nLABEL org.oracle-os.image-fingerprint=%s\n' "$FINGERPRINT" \
             | docker build -t oracle-os:labelled -
-          scripts/publish-image.sh oracle-os:labelled "$IMAGE" "$VERSION_TAG" stable
+          scripts/publish-image.sh oracle-os:labelled "$IMAGE" "$VERSION_TAG"
+
+      - name: Install QEMU and podman for the boot test
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman qemu-system-arm qemu-utils qemu-efi-aarch64
+
+      - name: Build the boot-test disk from the pushed candidate
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1"
+
+      - name: Boot the candidate under QEMU
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        env:
+          BOOT_TEST_LOG: ${{ runner.temp }}/boot-console.log
+        run: scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2"
+
+      - name: Upload the boot-test console log
+        if: always() && steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: boot-console-${{ env.SHORT_SHA }}
+          path: ${{ runner.temp }}/boot-console.log
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Promote the candidate to :stable
+        if: steps.decide.outputs.publish == 'true'
+        run: scripts/promote-image.sh "$IMAGE" "$VERSION_TAG" stable rootfs/etc/containers/oracle-image-signing.pub
 
       - name: Notify on publish
         if: steps.decide.outputs.publish == 'true'
@@ -207,3 +246,21 @@ jobs:
           curl -fsS -H "Title: oracle-os published" \
             -d "New :stable image ($SHORT_SHA). The VM applies it Thursdays at 19:00 UTC." \
             "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || echo "notification failed"
+
+  # GitHub disables scheduled workflows after 60 days without repository activity, and this
+  # daily build is the only patch channel. Re-enabling the workflow weekly is meant to reset
+  # that timer; vm-health's image-age alert is the backstop if it ever does not.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable the scheduled build once a week
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%u)" = 1 ]; then
+            gh workflow enable build.yml --repo "$GITHUB_REPOSITORY"
+          fi

@@ -1,0 +1,56 @@
+#!/bin/bash
+# One-time fix for seed images. bootc-image-builder installs the image without
+# --enforce-container-sigpolicy, so the booted origin may be unverified and /etc/containers/
+# policy.json (the Cosign trust anchor) would never be consulted on upgrade. This switches the
+# origin to a signature-enforced reference, checks it took, and reboots once to apply it.
+# On failure it leaves a marker that vm-health turns into an alert, and the unit retries.
+set -uo pipefail
+
+# shellcheck source=/dev/null
+source "${ORACLE_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
+
+state_dir="${ORACLE_OS_STATE:-/var/lib/oracle-os}"
+health="${ORACLE_HEALTH_STATE:-/var/lib/vm-health}"
+marker="$state_dir/sigpolicy-enforced"
+alert="$health/sigpolicy-unenforced"
+ref="${ORACLE_IMAGE_REF:-ghcr.io/shivaism/oracle-os:stable}"
+mkdir -p "$state_dir" "$health"
+
+is_enforced() {
+    local sig
+    sig="$(spec_signature)"
+    [ -n "$sig" ] && [ "$sig" != "insecure" ]
+}
+
+done_ok() {
+    : > "$marker"
+    rm -f "$alert"
+}
+
+give_up() {
+    printf '%s\n' "$1" > "$alert"
+    echo "$1" >&2
+    exit 1
+}
+
+if is_enforced; then
+    echo "The bootc origin is already signature-enforced."
+    done_ok
+    exit 0
+fi
+
+echo "The bootc origin is not signature-enforced. Switching to $ref with --enforce-container-sigpolicy."
+bootc switch --enforce-container-sigpolicy "$ref" ||
+    give_up "bootc switch --enforce-container-sigpolicy $ref failed; upgrades are not signature-checked."
+is_enforced ||
+    give_up "The bootc origin is still not signature-enforced after switching to $ref."
+done_ok
+
+# A switch that only changes the origin can leave a staged deployment with the booted digest.
+# Reboot once so the enforced origin is the booted one rather than lingering as "staged".
+staged="$(staged_digest)"
+if [ -n "$staged" ] && [ "$staged" = "$(booted_digest)" ]; then
+    echo "Rebooting once to apply the signature-enforced origin."
+    systemctl reboot
+fi
+exit 0

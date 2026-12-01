@@ -68,6 +68,12 @@ jobs:
       - name: VM health check tests
         run: scripts/test-vm-health.sh
 
+      - name: Greenboot hook, signature-enforcement, and state rollback tests
+        run: |
+          scripts/test-greenboot.sh
+          scripts/test-sigpolicy.sh
+          scripts/test-state-rollback.sh
+
       - name: README and secret hygiene check
         run: scripts/check-docs.sh
 

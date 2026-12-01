@@ -11,11 +11,14 @@ OSTREE_STAGED="${ORACLE_OSTREE_STAGED:-/run/ostree/staged-deployment}"
 IMAGE="${ORACLE_IMAGE:-shivaism/oracle-os}"
 
 unattended=0
-case "${#}:${1:-}" in
-    0:) ;;
-    1:--unattended) unattended=1 ;;
-    *) echo "usage: oracle-upgrade [--unattended]" >&2; exit 2 ;;
-esac
+retry_failed=0
+for arg in "$@"; do
+    case "$arg" in
+        --unattended) unattended=1 ;;
+        --retry-failed) retry_failed=1 ;;
+        *) echo "usage: oracle-upgrade [--unattended] [--retry-failed]" >&2; exit 2 ;;
+    esac
+done
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 tmp=""
@@ -55,6 +58,19 @@ say "Target (arm64 image in :stable): $want"
 if [ "$current" = "$want" ]; then
     say "Already on the target. Nothing to do."
     exit 0
+fi
+
+# An image that failed greenboot here and was rolled back is not staged again until :stable
+# moves on, so one bad build does not cost a failed boot every weekly window.
+if digest_is_failed "$want"; then
+    if [ "$retry_failed" = 1 ]; then
+        say "Retrying $want although it failed greenboot before (--retry-failed)."
+        forget_failed_digest "$want"
+    else
+        say "Skipping $want: it failed greenboot on this host and was rolled back."
+        say "Waiting for a newer :stable. Use --retry-failed to try it again."
+        exit 0
+    fi
 fi
 
 say "Step 2/4: running bootc upgrade. Its output follows."

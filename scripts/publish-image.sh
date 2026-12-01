@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# Pushes a local container image under a version tag, signs the pushed digest with cosign,
-# promotes the channel tag (e.g. stable or latest), and verifies the channel tag resolves
-# to the exact signed digest.
+# Pushes a local container image under a version tag and signs the pushed digest with cosign.
+# With a channel tag (e.g. stable or latest) it also promotes that tag and verifies it resolves
+# to the exact signed digest. Without one it stops after signing, so the candidate can be boot
+# tested before scripts/promote-image.sh moves the channel.
 #
-# Usage: scripts/publish-image.sh <local-ref> <image> <version-tag> <channel-tag>
+# Usage: scripts/publish-image.sh <local-ref> <image> <version-tag> [<channel-tag>]
 # Requires COSIGN_PRIVATE_KEY and COSIGN_PASSWORD in the environment.
 set -euo pipefail
 
-local_ref="${1:?usage: publish-image.sh <local-ref> <image> <version-tag> <channel-tag>}"
+local_ref="${1:?usage: publish-image.sh <local-ref> <image> <version-tag> [<channel-tag>]}"
 image="${2:?image required}"
 version_tag="${3:?version tag required}"
-channel_tag="${4:?channel tag required}"
+channel_tag="${4:-}"
 
 docker tag "$local_ref" "$image:$version_tag"
 push_output="$(docker push "$image:$version_tag" 2>&1)"
@@ -31,6 +32,11 @@ fi
 cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$image@$digest"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "Signed $image@$digest" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+if [ -z "$channel_tag" ]; then
+    echo "No channel tag given; $image:$version_tag is signed but not promoted."
+    exit 0
 fi
 
 docker tag "$image:$version_tag" "$image:$channel_tag"

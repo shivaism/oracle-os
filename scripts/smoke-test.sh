@@ -95,6 +95,7 @@ check_scripts() {
     test "$(readlink /usr/bin/oracle-upgrade)" = /usr/libexec/oracle-os/oracle-upgrade
     test "$(readlink /usr/bin/vps-wireguard)" = /usr/libexec/oracle-os/vps-wireguard
     test "$(readlink /usr/bin/vm-health)" = /usr/libexec/oracle-os/vm-health
+    test "$(readlink /usr/bin/oracle-state-rollback)" = /usr/libexec/oracle-os/oracle-state-rollback
 }
 check "shipped scripts" check_scripts
 
@@ -106,8 +107,40 @@ check_greenboot() {
     test -x /etc/greenboot/red.d/50-oracle-boot-failed
     bash -n /etc/greenboot/red.d/50-oracle-boot-failed
     test -f /etc/systemd/system/greenboot-healthcheck.service.d/oracle.conf
+    # The network check and the boot-test escape hatch the CI boot test depends on.
+    grep -q '169.254.169.254' /etc/greenboot/check/required.d/50-oracle-services.sh
+    grep -q 'oracle.boot_test=1' /etc/greenboot/check/required.d/50-oracle-services.sh
+    # The green.d hook prints the marker that scripts/boot-test.sh waits for.
+    test -x /etc/greenboot/green.d/50-oracle-boot-ok
+    bash -n /etc/greenboot/green.d/50-oracle-boot-ok
+    grep -q 'ORACLE-OS-BOOT-OK' /etc/greenboot/green.d/50-oracle-boot-ok
 }
 check "greenboot checks" check_greenboot
+
+# Failed-digest bookkeeping works against the image's own jq and coreutils.
+check_failed_digests() {
+    export ORACLE_HEALTH_STATE=/tmp/smoke_health
+    rm -rf "$ORACLE_HEALTH_STATE" && mkdir -p "$ORACLE_HEALTH_STATE"
+    . /usr/libexec/oracle-os/lib.sh
+    record_failed_digest sha256:aaaa
+    record_failed_digest sha256:aaaa
+    record_failed_digest sha256:bbbb
+    digest_is_failed sha256:aaaa
+    test "$(wc -l < "$ORACLE_HEALTH_STATE/failed-digests")" = 2
+    forget_failed_digest sha256:aaaa
+    ! digest_is_failed sha256:aaaa
+    digest_is_failed sha256:bbbb
+}
+check "failed-digest helpers" check_failed_digests
+
+# The first-boot unit that makes a seed image's bootc origin signature-enforced.
+check_sigpolicy_unit() {
+    test -x /usr/libexec/oracle-os/oracle-enforce-sigpolicy
+    test -L /etc/systemd/system/multi-user.target.wants/oracle-enforce-sigpolicy.service
+    grep -q -- '--enforce-container-sigpolicy' /usr/libexec/oracle-os/oracle-enforce-sigpolicy
+    grep -q '^d /var/lib/oracle-os ' /usr/lib/tmpfiles.d/oracle-os.conf
+}
+check "sigpolicy enforcement unit" check_sigpolicy_unit
 
 # CrowdSec acquisition config, bouncer config, and masked firewalld / boot.automount.
 check_platform() {

@@ -1,0 +1,16 @@
+[Unit]
+Description=Make the bootc origin signature-enforced (first boot of a seed image)
+ConditionPathExists=/run/ostree-booted
+ConditionPathExists=!/var/lib/oracle-os/sigpolicy-enforced
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/oracle-os/oracle-enforce-sigpolicy
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=multi-user.target

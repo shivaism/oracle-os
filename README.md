@@ -58,6 +58,16 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
    - **Launch Mode:** `UEFI_64`, `PARAVIRTUALIZED` networking/volumes
 4. Launch an A1 Flex instance (`2 OCPU`, `12 GB`, 50 GB boot volume), assign a reserved public IP, and attach the 50 GB `state` block volume (`PARAVIRTUALIZED`). In the VCN security list, allow ingress TCP `22` plus UDP `47123` and `47124` for WireGuard.
 
+The seed is built with `--target-imgref ghcr.io/shivaism/oracle-os:stable`. `bootc-image-builder` does not enforce the signature policy, so on first boot `oracle-enforce-sigpolicy.service` switches the origin to a signature-enforced one (and reboots once if that leaves a staged deployment). Check that it took before trusting the VM with upgrades:
+
+```bash
+bootc status --json | jq '.spec.image'          # signature must be present and not "insecure"
+ls /var/lib/oracle-os/sigpolicy-enforced
+sudo bootc switch --enforce-container-sigpolicy ghcr.io/shivaism/oracle-os:sha-unsigned-test   # must be refused
+```
+
+If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced".
+
 ### First-Boot Setup
 
 - For a **brand-new** `state` volume only, format with `sudo mkfs.ext4 -L state /dev/<device>` (**never** format an existing `state` volume) and reboot or run `sudo systemctl start var-srv-state.mount oracle-state-dirs.service`.
@@ -164,11 +174,19 @@ sudo bootc rollback && sudo systemctl reboot               # roll back to previo
 sudo bootc switch ghcr.io/shivaism/oracle-os:sha-<commit>  # pin a specific signed build
 ```
 
-`boot.automount` is masked (`/dev/null`) and `oracle-upgrade` runs `ostree admin finalize-staged` before rebooting so staged upgrades are never dropped at shutdown. `greenboot` checks `sshd.service`, `chronyd.service`, and (only when `/var/srv/state` is mounted and configured) `wg-quick@wg-home.service`.
+`boot.automount` is masked (`/dev/null`) and `oracle-upgrade` runs `ostree admin finalize-staged` before rebooting so staged upgrades are never dropped at shutdown. `greenboot` requires `sshd.service`, `chronyd.service`, and a network check (a default route, and the OCI metadata endpoint answering). It deliberately does not require WireGuard or the mirror jobs: their configuration lives on the state volume, and `vm-health` alerts on failed units instead.
+
+If a new `:stable` fails greenboot and the VM rolls back, the red hook records the failed image digest in `/var/lib/vm-health/failed-digests` and `vm-health` emails an alert. `oracle-upgrade` then skips that digest until `:stable` moves on, so the next weekly window does not repeat the failed boot. To try it again anyway:
+
+```bash
+sudo oracle-upgrade --retry-failed
+```
 
 ### Image Builds
 
 - `.github/workflows/build.yml` runs on free `ubuntu-24.04-arm` runners on push/PR and daily (`17:00 UTC`, no cache), tracks `quay.io/fedora/fedora-bootc:latest`, gates publishes with `scripts/smoke-test.sh`, skips unchanged images via `scripts/image-fingerprint.sh`, and signs published digests with Cosign v2 (`COSIGN_PRIVATE_KEY` / `COSIGN_PASSWORD`, public key at `rootfs/etc/containers/oracle-image-signing.pub`).
+- A publish is two-stage: the candidate is pushed and signed as `:sha-<short>`, then `scripts/build-qcow2.sh` turns it into a disk and `scripts/boot-test.sh` boots it under QEMU (KVM if the runner has it, otherwise TCG). It passes only if `greenboot` went green with zero failed units and `sshd` answered. Only then does `scripts/promote-image.sh` verify the signature and move `:stable`. The `skip_boot_test` dispatch input bypasses the boot test in an emergency; the console log is uploaded as an artifact either way.
+- A weekly `keepalive` job re-enables `build.yml` through the API so GitHub's 60-day inactivity rule cannot silently stop the daily patch builds. Whether that call really resets the timer is unconfirmed; `vm-health` alerts when the booted image is over 45 days old as the backstop.
 - `.github/workflows/lint.yml` runs `shellcheck`, Python unit tests, WireGuard/upgrade/`vm-health` tests, `scripts/check-docs.sh`, and `actionlint`.
 
 ### Recovery
@@ -176,6 +194,17 @@ sudo bootc switch ghcr.io/shivaism/oracle-os:sha-<commit>  # pin a specific sign
 1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
 2. Restore `/var/lib/systemd/credential.secret` (`sudo install -o root -g root -m 0400 ./credential.secret /var/lib/systemd/credential.secret`) **before** restoring `/etc/*/*.cred` and `/etc/vm-health/*`.
 3. Update `/root/.ssh/known_hosts` on `homelab` for `oracle-status` and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
+
+### Rolling Back to Ubuntu After a Cutover
+
+`oracle-state-dirs.service` moved the state directories to the pinned Fedora UIDs (`911–913`), and the stopped Ubuntu VM expects its own (`995:988`, `994:985`, `993:984`). On Fedora, before detaching the volume:
+
+```bash
+sudo oracle-state-rollback            # dry run: shows what would change
+sudo oracle-state-rollback --apply    # stops WireGuard and the mirrors, restores the Ubuntu owners
+```
+
+Then detach `state`, move the Reserved Public IP back to the Ubuntu instance, and start it. `network.env` is never edited by the cutover, so nothing else needs reverting. If Fedora is unreachable, attach the volume to any Linux host and run the same `chown -R` commands by hand (or set `ORACLE_STATE_ROOT` to the mount point). Starting a stopped A1 instance depends on host capacity, so treat the Start as best effort.
 
 ---
 

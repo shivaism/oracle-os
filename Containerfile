@@ -72,9 +72,11 @@ RUN set -eux; \
     && chmod 0755 /usr/libexec/oracle-os/* \
         /etc/greenboot/check/required.d/50-oracle-services.sh \
         /etc/greenboot/red.d/50-oracle-boot-failed \
+        /etc/greenboot/green.d/50-oracle-boot-ok \
     && ln -sf /usr/libexec/oracle-os/oracle-upgrade /usr/bin/oracle-upgrade \
     && ln -sf /usr/libexec/oracle-os/vps-wireguard /usr/bin/vps-wireguard \
     && ln -sf /usr/libexec/oracle-os/vm-health /usr/bin/vm-health \
+    && ln -sf /usr/libexec/oracle-os/oracle-state-rollback /usr/bin/oracle-state-rollback \
     && systemctl enable \
         sshd.service \
         chronyd.service \
@@ -83,6 +85,7 @@ RUN set -eux; \
         greenboot-healthcheck.service \
         var-srv-state.mount \
         oracle-state-dirs.service \
+        oracle-enforce-sigpolicy.service \
         vps-wireguard.service \
         wg-quick@wg-clients.service \
         wg-quick@wg-home.service \

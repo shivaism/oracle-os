@@ -78,6 +78,7 @@ chmod +x "$work/bin/"*
 export MAIL_LOG="$work/mail.log" CURL_LOG="$work/curl.log"
 printf 'A boot failed its greenboot checks at 2026-11-30T19:00:00Z.\n' > "$work/state/greenboot-failed"
 printf 'sha256:0000000000000000\n' > "$work/state/upgrade-expect"
+printf 'bootc switch failed\n' > "$work/state/sigpolicy-unenforced"
 
 PATH="$work/bin:$PATH" \
     VM_HEALTH_CONF="$work/conf" \
@@ -92,6 +93,7 @@ PATH="$work/bin:$PATH" \
 grep -q 'From: Oracle VM <alerts@example.test>' "$MAIL_LOG" || fail "sender not extracted from msmtprc"
 grep -q 'Subject: VM: boot failed greenboot checks' "$MAIL_LOG" || fail "missing greenboot failure email"
 grep -q 'Subject: VM: upgrade did not apply' "$MAIL_LOG" || fail "missing upgrade mismatch email"
+grep -q 'Subject: VM: bootc origin is not signature-enforced' "$MAIL_LOG" || fail "missing signature-enforcement email"
 
 sec="$work/sec/security.txt"
 grep -q '✅ oracle SSH logins: 1 (shiva@198.51.100.2)' "$sec" || fail "sshd.service login summary wrong"

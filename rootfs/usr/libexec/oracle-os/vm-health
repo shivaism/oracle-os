@@ -116,6 +116,15 @@ if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
         fi
     fi
 
+    # The seed's first boot switches the bootc origin to a signature-enforced one; if that
+    # failed, upgrades are not checked against the Cosign key.
+    if [ -f "$state/sigpolicy-unenforced" ]; then
+        notify "sigpolicy" "VM: bootc origin is not signature-enforced" \
+            "$(cat "$state/sigpolicy-unenforced")" || true
+    else
+        clear "sigpolicy"
+    fi
+
     booted="$(booted_digest)"
     if [ -f "$state/upgrade-expect" ] && [ -n "$booted" ]; then
         expect="$(cat "$state/upgrade-expect")"

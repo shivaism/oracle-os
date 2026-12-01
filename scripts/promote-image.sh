@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Moves a channel tag (e.g. stable) to an already published version tag, after checking that
+# the Cosign signature on that exact digest verifies against the repository's public key.
+# The registry copies the manifest, so the digest, and therefore the signature, is unchanged.
+#
+# Usage: scripts/promote-image.sh <image> <version-tag> <channel-tag> <public-key-file>
+set -euo pipefail
+
+image="${1:?usage: promote-image.sh <image> <version-tag> <channel-tag> <public-key-file>}"
+version_tag="${2:?version tag required}"
+channel_tag="${3:?channel tag required}"
+pubkey="${4:?public key file required}"
+
+digest="$(docker buildx imagetools inspect "$image:$version_tag" --format '{{.Manifest.Digest}}')"
+case "$digest" in
+    sha256:*) ;;
+    *) echo "could not read the digest of $image:$version_tag" >&2; exit 1 ;;
+esac
+
+cosign verify --key "$pubkey" "$image@$digest" >/dev/null
+docker buildx imagetools create --tag "$image:$channel_tag" "$image@$digest"
+
+channel_digest="$(docker buildx imagetools inspect "$image:$channel_tag" --format '{{.Manifest.Digest}}')"
+if [ "$channel_digest" != "$digest" ]; then
+    echo ":$channel_tag is $channel_digest, not the verified $digest" >&2
+    exit 1
+fi
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "Promoted $image@$digest to :$channel_tag" >> "$GITHUB_STEP_SUMMARY"
+fi

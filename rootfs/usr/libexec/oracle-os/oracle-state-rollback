@@ -1,0 +1,49 @@
+#!/bin/bash
+# Rollback helper for the Ubuntu fallback. oracle-state-dirs moved the state directories to the
+# pinned Fedora UIDs (911-913); the stopped Ubuntu VM expects its own (recorded in the
+# pre-migration checklist). Run this on Fedora BEFORE detaching the state volume, or on any
+# Linux host with the volume mounted (set ORACLE_STATE_ROOT). Dry run unless --apply is given.
+set -euo pipefail
+
+state="${ORACLE_STATE_ROOT:-/var/srv/state}"
+apply=0
+case "${1:-}" in
+    "") ;;
+    --apply) apply=1 ;;
+    *) echo "usage: oracle-state-rollback [--apply]" >&2; exit 2 ;;
+esac
+
+# Ubuntu IDs from the live VM (uid:gid), per directory.
+plan="restic-copy:995:988 restic-copy-deleted:995:988 contacts-mirror:994:985 gmail-mirror:993:984"
+
+if [ -z "${ORACLE_STATE_ROOT:-}" ]; then
+    mountpoint -q "$state" || { echo "$state is not mounted; nothing to do." >&2; exit 1; }
+fi
+
+if [ "$apply" = 1 ]; then
+    echo "Stopping WireGuard and the jobs that write to $state"
+    systemctl stop vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service \
+        restic-copy.timer restic-copy.service contacts-mirror.timer contacts-mirror.service \
+        gmail-mirror.timer gmail-mirror.service || true
+fi
+
+for entry in $plan; do
+    name="${entry%%:*}"
+    ids="${entry#*:}"
+    dir="$state/$name"
+    [ -d "$dir" ] || { echo "skip $dir (absent)"; continue; }
+    if [ "$apply" = 1 ]; then
+        chown -R "$ids" "$dir"
+        echo "chown -R $ids $dir"
+    else
+        echo "would chown -R $ids $dir"
+    fi
+done
+
+if [ "$apply" = 1 ]; then
+    sync
+    echo "Done. Detach the state volume now: if Fedora keeps running with it attached,"
+    echo "oracle-state-dirs.service will move the owners back to 911-913 on the next boot."
+else
+    echo "Dry run. Re-run with --apply to change ownership."
+fi

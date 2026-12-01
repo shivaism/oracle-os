@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Boots an oracle-os qcow2 under QEMU (KVM when the runner has it, otherwise TCG) and checks
+# that it comes up: sshd answers on a forwarded port with an SSH banner, greenboot went
+# green, and no systemd unit had failed when it did. It catches images that build and pass
+# the container-level smoke test but do not boot, which that test cannot see.
+#
+# The disk must be built with oracle.boot_test=1 on the kernel command line (see
+# build-qcow2.sh), which makes the greenboot network check skip the OCI metadata service
+# that QEMU user networking does not provide.
+#
+# Usage: scripts/boot-test.sh <disk.qcow2> [timeout-seconds]
+# BOOT_TEST_LOG, if set, receives a copy of the serial console log (for CI artifacts).
+set -euo pipefail
+
+disk="${1:?usage: boot-test.sh <disk.qcow2> [timeout-seconds]}"
+timeout_s="${2:-1500}"
+port="${BOOT_TEST_PORT:-22222}"
+firmware="${BOOT_TEST_FIRMWARE:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}"
+
+work="$(mktemp -d)"
+log="$work/console.log"
+pid=""
+cleanup() {
+    [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    [ -z "${BOOT_TEST_LOG:-}" ] || cp "$log" "$BOOT_TEST_LOG" 2>/dev/null || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
+
+fail() {
+    echo "FAIL: $*" >&2
+    echo "--- last console lines ---" >&2
+    tail -n 40 "$log" >&2 || true
+    exit 1
+}
+
+: > "$log"
+qemu-system-aarch64 \
+    -machine virt,gic-version=max -accel kvm -accel tcg -cpu max -m 4096 -smp 2 \
+    -bios "$firmware" \
+    -display none -monitor none -serial "file:$log" \
+    -snapshot \
+    -drive "if=none,file=$disk,id=hd0,format=qcow2" -device virtio-blk-pci,drive=hd0 \
+    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=n0 &
+pid=$!
+
+start="$(date +%s)"
+marker=""
+while [ -z "$marker" ]; do
+    kill -0 "$pid" 2>/dev/null || fail "QEMU exited before the image reported a healthy boot"
+    [ $(( $(date +%s) - start )) -lt "$timeout_s" ] || fail "no healthy boot within ${timeout_s}s"
+    marker="$(grep -a -o 'ORACLE-OS-BOOT-OK failed_units=[0-9]*.*' "$log" | tail -n 1 | tr -d '\r' || true)"
+    [ -n "$marker" ] || sleep 10
+done
+echo "Console marker: $marker"
+
+case "$marker" in
+    *"failed_units=0"*) ;;
+    *) fail "the image booted green but with failed units: $marker" ;;
+esac
+
+# shellcheck disable=SC2016  # $1 is expanded by the inner bash, on purpose
+banner="$(timeout 20 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 15 line <&3; printf "%s" "$line"' _ "$port" 2>/dev/null || true)"
+case "$banner" in
+    SSH-*) echo "sshd answered: $banner" ;;
+    *) fail "sshd did not answer on the forwarded port (got: '${banner}')" ;;
+esac
+
+echo "PASS: image booted under QEMU, greenboot went green, no failed units, sshd answered"

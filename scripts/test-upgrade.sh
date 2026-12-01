@@ -105,4 +105,25 @@ grep -q '^ostree admin set-default 1$' "$CALLS" || fail "did not promote pending
 grep -q '^systemctl reboot$' "$CALLS" || fail "did not reboot after valid upgrade"
 [ "$(cat "$work/state/upgrade-expect")" = "$new_digest" ] || fail "upgrade-expect was not written"
 
-echo "PASS: oracle-upgrade index, single-manifest fallback, and finalize checks"
+# 4. A digest that failed greenboot here is skipped (exit 0, nothing staged, nothing recorded).
+rm -f "$work/state/upgrade-expect"
+printf '%s\n' "$new_digest" > "$work/state/failed-digests"
+touch "$STAGED_MARKER"
+echo 1 > "$PENDING_IDX"
+: > "$CALLS"
+PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended > "$work/up.out" || fail "skipping a failed digest exited non-zero"
+grep -q 'Skipping' "$work/up.out" || fail "failed digest was not reported as skipped"
+[ ! -s "$CALLS" ] || fail "failed digest still ran ostree/reboot: $(cat "$CALLS")"
+[ ! -e "$work/state/upgrade-expect" ] || fail "skipped digest wrote upgrade-expect"
+
+# 5. --retry-failed forgets the digest and upgrades normally.
+: > "$CALLS"
+PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out"
+grep -q '^systemctl reboot$' "$CALLS" || fail "--retry-failed did not upgrade"
+if grep -qxF "$new_digest" "$work/state/failed-digests"; then fail "--retry-failed left the digest on the failed list"; fi
+
+echo "PASS: oracle-upgrade index, single-manifest fallback, finalize, and failed-digest checks"

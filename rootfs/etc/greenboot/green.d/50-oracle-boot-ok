@@ -1,0 +1,24 @@
+#!/bin/bash
+# Greenboot runs this after every required check passed. A boot that went green clears the
+# image from the failed list (a transient failure must not block its own future upgrades),
+# and prints a marker on the console and in the journal. The CI boot test waits for it.
+set -u
+
+# shellcheck source=/dev/null
+source "${ORACLE_LIB:-/usr/libexec/oracle-os/lib.sh}"
+
+forget_failed_digest "$(booted_digest)"
+
+units=()
+while IFS= read -r u; do
+    [ -n "$u" ] && units+=("$u")
+done < <(systemctl --failed --plain --no-legend 2>/dev/null | awk '{print $1}')
+
+names=""
+if [ "${#units[@]}" -gt 0 ]; then
+    names=" ($(IFS=,; echo "${units[*]}"))"
+fi
+msg="ORACLE-OS-BOOT-OK failed_units=${#units[@]}${names}"
+logger -t oracle-boot -- "$msg" 2>/dev/null || true
+printf '%s\n' "$msg" > "${ORACLE_CONSOLE:-/dev/console}" 2>/dev/null || true
+exit 0

@@ -49,25 +49,10 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}"
-          mkdir -p output
-          cat <<'EOF' > config.toml
-          [customizations.kernel]
-          append = "console=ttyAMA0,115200"
-          EOF
-          sudo podman pull "$image"
-          sudo podman run --rm --privileged \
-            --security-opt label=type:unconfined_t \
-            -v "$PWD/output:/output" \
-            -v "$PWD/config.toml:/config.toml:ro" \
-            -v /var/lib/containers/storage:/var/lib/containers/storage \
-            quay.io/centos-bootc/bootc-image-builder:latest \
-            --type qcow2 \
-            --rootfs ext4 \
-            --target-arch arm64 \
-            --config /config.toml \
-            "$image"
-          sudo chown -R "$USER:$USER" output
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          # The installed system follows :stable for upgrades whichever tag it was built from.
+          TARGET_IMGREF="ghcr.io/${owner}/oracle-os:stable" \
+            scripts/build-qcow2.sh "ghcr.io/${owner}/oracle-os:${TAG}" "$PWD/output"
 
       - name: Checksum the seed image
         run: sha256sum output/qcow2/disk.qcow2 | tee output/qcow2/disk.qcow2.sha256

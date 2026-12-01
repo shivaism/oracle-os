@@ -1,10 +1,18 @@
 #!/bin/bash
 # Greenboot runs this on a boot that fails its required checks, before rebooting or
-# rolling back. Record the failure so vm-health emails an alert on the next healthy boot.
+# rolling back. Record the failure so vm-health emails an alert on the next healthy boot,
+# and remember the image digest so oracle-upgrade does not stage it again.
 set -u
 
-mkdir -p /var/lib/vm-health
-printf 'A boot failed its greenboot checks at %s. Greenboot retries, then rolls back if needed.\n' \
-    "$(date -Is)" >> /var/lib/vm-health/greenboot-failed
-sync /var/lib/vm-health/greenboot-failed 2>/dev/null || true
+# shellcheck source=/dev/null
+source "${ORACLE_LIB:-/usr/libexec/oracle-os/lib.sh}"
+
+state="${ORACLE_HEALTH_STATE:-/var/lib/vm-health}"
+mkdir -p "$state"
+digest="$(booted_digest)"
+record_failed_digest "$digest"
+
+printf 'A boot failed its greenboot checks at %s (image %s). Greenboot retries, then rolls back if needed. oracle-upgrade will not stage this image again until :stable moves.\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${digest:-unknown}" >> "$state/greenboot-failed"
+sync "$state/greenboot-failed" 2>/dev/null || true
 exit 0
