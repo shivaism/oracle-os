@@ -36,7 +36,7 @@ fail() {
 
 : > "$log"
 qemu-system-aarch64 \
-    -machine virt,gic-version=max -accel kvm -accel tcg -cpu max -m 4096 -smp 2 \
+    -machine virt,gic-version=max -accel kvm -accel tcg -cpu max -m 4096 -smp 4 \
     -bios "$firmware" \
     -display none -monitor none -serial "file:$log" \
     -snapshot \
@@ -50,7 +50,13 @@ while [ -z "$marker" ]; do
     kill -0 "$pid" 2>/dev/null || fail "QEMU exited before the image reported a healthy boot"
     [ $(( $(date +%s) - start )) -lt "$timeout_s" ] || fail "no healthy boot within ${timeout_s}s"
     marker="$(grep -a -o 'ORACLE-OS-BOOT-OK failed_units=[0-9]*.*' "$log" | tail -n 1 | tr -d '\r' || true)"
-    [ -n "$marker" ] || sleep 10
+    if [ -z "$marker" ]; then
+        sleep 10
+        elapsed=$(( $(date +%s) - start ))
+        if [ $(( elapsed % 120 )) -lt 10 ]; then
+            echo "waiting for the boot-OK marker: ${elapsed}s, $(wc -l < "$log" | tr -d ' ') console lines"
+        fi
+    fi
 done
 echo "Console marker: $marker"
 

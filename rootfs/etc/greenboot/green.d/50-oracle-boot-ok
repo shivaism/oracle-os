@@ -20,5 +20,21 @@ if [ "${#units[@]}" -gt 0 ]; then
 fi
 msg="ORACLE-OS-BOOT-OK failed_units=${#units[@]}${names}"
 logger -t oracle-boot -- "$msg" 2>/dev/null || true
-printf '%s\n' "$msg" > "${ORACLE_CONSOLE:-/dev/console}" 2>/dev/null || true
+
+# /dev/console is only the last console= on the kernel command line, and bootc-image-builder
+# appends console=tty0 and console=ttyS0 after ours, so write to every active console instead.
+if [ -n "${ORACLE_CONSOLE:-}" ]; then
+    consoles="$ORACLE_CONSOLE"
+else
+    consoles=""
+    active=""
+    read -r active < /sys/class/tty/console/active 2>/dev/null || true
+    for c in $active; do
+        consoles="$consoles /dev/$c"
+    done
+    [ -n "$consoles" ] || consoles=/dev/console
+fi
+for c in $consoles; do
+    { printf '%s\n' "$msg" > "$c"; } 2>/dev/null || true
+done
 exit 0

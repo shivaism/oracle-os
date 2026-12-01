@@ -2,6 +2,8 @@
 Description=Make the bootc origin signature-enforced (first boot of a seed image)
 ConditionPathExists=/run/ostree-booted
 ConditionPathExists=!/var/lib/oracle-os/sigpolicy-enforced
+# The CI boot test boots a candidate image and must not be switched to the published :stable.
+ConditionKernelCommandLine=!oracle.boot_test=1
 Wants=network-online.target
 After=network-online.target
 StartLimitIntervalSec=0
