@@ -213,7 +213,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1"
+          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
 
       - name: Boot the candidate under QEMU
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true

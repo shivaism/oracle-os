@@ -4,9 +4,14 @@
 # green, and no systemd unit had failed when it did. It catches images that build and pass
 # the container-level smoke test but do not boot, which that test cannot see.
 #
-# The disk must be built with oracle.boot_test=1 on the kernel command line (see
-# build-qcow2.sh), which makes the greenboot network check skip the OCI metadata service
-# that QEMU user networking does not provide.
+# The disk must be built with these kernel arguments (see build-qcow2.sh):
+#   oracle.boot_test=1                       the greenboot network check skips the OCI metadata
+#                                            service that QEMU user networking does not provide
+#   systemd.mask=systemd-hwdb-update.service on a first boot under TCG the hwdb rebuild outlasts
+#                                            systemd's 90s device timeout and drops the VM into
+#                                            emergency mode (it is fast on real hardware)
+# A small empty ext4 volume labelled "state" is attached, as on the real VM, so var-srv-state.mount
+# succeeds and the "no failed units" check is meaningful.
 #
 # Usage: scripts/boot-test.sh <disk.qcow2> [timeout-seconds]
 # BOOT_TEST_LOG, if set, receives a copy of the serial console log (for CI artifacts).
@@ -35,12 +40,15 @@ fail() {
 }
 
 : > "$log"
+truncate -s 128M "$work/state.img"
+mkfs.ext4 -q -L state "$work/state.img"
 qemu-system-aarch64 \
     -machine virt,gic-version=max -accel kvm -accel tcg -cpu max -m 4096 -smp 4 \
     -bios "$firmware" \
     -display none -monitor none -serial "file:$log" \
     -snapshot \
     -drive "if=none,file=$disk,id=hd0,format=qcow2" -device virtio-blk-pci,drive=hd0 \
+    -drive "if=none,file=$work/state.img,id=hd1,format=raw" -device virtio-blk-pci,drive=hd1 \
     -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" -device virtio-net-pci,netdev=n0 &
 pid=$!
 

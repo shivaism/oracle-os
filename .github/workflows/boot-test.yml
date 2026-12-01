@@ -10,9 +10,9 @@ on:
         type: string
         default: "stable"
       kargs:
-        description: "Extra kernel arguments (keep oracle.boot_test=1)"
+        description: "Extra kernel arguments (keep oracle.boot_test=1; the hwdb mask is needed under TCG)"
         type: string
-        default: "oracle.boot_test=1"
+        default: "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
       timeout:
         description: "Seconds to wait for a healthy boot"
         type: string
