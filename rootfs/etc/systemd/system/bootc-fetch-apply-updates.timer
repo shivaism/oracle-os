@@ -1,11 +1,14 @@
 [Unit]
-Description=Apply bootc updates daily in the 19:00 UTC quiet window
+Description=Apply bootc updates weekly on Thursdays in the 19:00 UTC quiet window
 Documentation=man:bootc(8)
 ConditionPathExists=/run/ostree-booted
 
 [Timer]
-# Daily builds run at 17:00 UTC; apply two hours later, well clear of 03:00-06:00 UTC jobs.
-OnCalendar=*-*-* 19:00:00 UTC
+# Builds run daily at 17:00 UTC so :stable stays current; the VM applies the latest image
+# weekly, a day after homelab-os's Wednesday window (which is Thu 04:00 KST) and well clear
+# of the 03:00-06:00 UTC jobs and homelab-digest's Thursday 19:00 KST read. Run
+# `sudo oracle-upgrade` manually for urgent CVEs between windows.
+OnCalendar=Thu *-*-* 19:00:00 UTC
 RandomizedDelaySec=10m
 Persistent=true
 

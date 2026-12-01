@@ -205,5 +205,5 @@ jobs:
             exit 0
           fi
           curl -fsS -H "Title: oracle-os published" \
-            -d "New :stable image ($SHORT_SHA). The VM applies it daily at 19:00 UTC." \
+            -d "New :stable image ($SHORT_SHA). The VM applies it Thursdays at 19:00 UTC." \
             "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || echo "notification failed"

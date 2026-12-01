@@ -18,7 +18,7 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
 `oracle-os` defines the Oracle VM declaratively in git as a signed Fedora `bootc` image (`quay.io/fedora/fedora-bootc:latest`), eliminating live package drift and `cloud-init` bootstrapping:
 
 - **Declarative & tested:** Every OS change goes through `shellcheck`, Python/bash unit tests, container `smoke-test.sh`, and Cosign v2 signing before publishing.
-- **Atomic upgrades & self-healing rollback:** Daily builds at `17:00 UTC` apply automatically in the `19:00 UTC` quiet window via `oracle-upgrade`, and `greenboot` rolls back automatically to the previous deployment if boot-critical services fail.
+- **Atomic upgrades & self-healing rollback:** Builds run daily at `17:00 UTC` so `:stable` stays current; the image applies automatically in the weekly Thursday `19:00 UTC` window via `oracle-upgrade` (run it manually for urgent CVEs between windows), and `greenboot` rolls back automatically to the previous deployment if boot-critical services fail.
 - **Zero secrets in the repo:** Encrypted `systemd-creds` tokens (`/etc/*/*.cred`), alerting settings (`/etc/vm-health/`), and `/var/lib/systemd/credential.secret` live on the VM only (with `credential.secret` backed up in Vaultwarden). Persistent state lives on a 50 GB block volume labelled `state` mounted at `/var/srv/state` (`nofail`).
 
 ### Free-Tier Budget
@@ -149,7 +149,7 @@ All timer schedules are in UTC (`KST` = `UTC+9`):
 | Daily `04:00` `[13:00]` | `drive-mirror.timer` | One-way Drive mirror (`Main Account` -> `Mirror Account`) |
 | Daily `05:00` `[14:00]` | `contacts-mirror.timer` | One-way Contacts mirror (`Main Account` -> `Mirror Account`) |
 | Daily `06:00` `[15:00]` | `gmail-mirror.timer` | One-way Gmail mirror (`Main Account` -> `Mirror Account`) |
-| Daily `19:00` `[04:00]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended`; reboots only when `:stable` changed |
+| Thu `19:00` `[04:00 Fri]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended`; reboots only when `:stable` changed (manual `oracle-upgrade` for urgent CVEs) |
 
 ---
 
