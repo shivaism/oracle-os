@@ -3,15 +3,14 @@
 # one-time seed workflow and by the pre-promotion boot test. Needs rootful podman and sudo.
 #
 # Usage: scripts/build-qcow2.sh <image> <absolute-output-dir> [extra-kernel-args]
-# TARGET_IMGREF sets the image reference the installed system follows for upgrades
-# (default: <image>); the seed passes the :stable reference even when built from a :sha tag.
-# The disk lands in <output-dir>/qcow2/disk.qcow2.
+# The installed system follows <image> for upgrades; bootc-image-builder has no option to
+# change that, so oracle-enforce-sigpolicy switches it to the signature-enforced :stable
+# reference on first boot. The disk lands in <output-dir>/qcow2/disk.qcow2.
 set -euo pipefail
 
 image="${1:?usage: build-qcow2.sh <image> <absolute-output-dir> [extra-kernel-args]}"
 out="${2:?output dir required}"
 extra_kargs="${3:-}"
-target="${TARGET_IMGREF:-$image}"
 
 case "$out" in
     /*) ;;
@@ -34,7 +33,6 @@ sudo podman run --rm --privileged \
     --type qcow2 \
     --rootfs ext4 \
     --target-arch arm64 \
-    --target-imgref "$target" \
     --config /config.toml \
     "$image"
 sudo chown -R "$(id -u):$(id -g)" "$out"

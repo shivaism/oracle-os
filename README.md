@@ -58,7 +58,7 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
    - **Launch Mode:** `UEFI_64`, `PARAVIRTUALIZED` networking/volumes
 4. Launch an A1 Flex instance (`2 OCPU`, `12 GB`, 50 GB boot volume), assign a reserved public IP, and attach the 50 GB `state` block volume (`PARAVIRTUALIZED`). In the VCN security list, allow ingress TCP `22` plus UDP `47123` and `47124` for WireGuard.
 
-The seed is built with `--target-imgref ghcr.io/shivaism/oracle-os:stable`. `bootc-image-builder` does not enforce the signature policy, so on first boot `oracle-enforce-sigpolicy.service` switches the origin to a signature-enforced one (and reboots once if that leaves a staged deployment). Check that it took before trusting the VM with upgrades:
+`bootc-image-builder` installs the seed unverified and following whichever tag it was built from, so on first boot `oracle-enforce-sigpolicy.service` switches the origin to a signature-enforced `:stable` one (and reboots once if that leaves a staged deployment). Check that it took before trusting the VM with upgrades:
 
 ```bash
 bootc status --json | jq '.spec.image'          # signature must be present and not "insecure"

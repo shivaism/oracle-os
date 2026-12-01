@@ -50,9 +50,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          # The installed system follows :stable for upgrades whichever tag it was built from.
-          TARGET_IMGREF="ghcr.io/${owner}/oracle-os:stable" \
-            scripts/build-qcow2.sh "ghcr.io/${owner}/oracle-os:${TAG}" "$PWD/output"
+          scripts/build-qcow2.sh "ghcr.io/${owner}/oracle-os:${TAG}" "$PWD/output"
 
       - name: Checksum the seed image
         run: sha256sum output/qcow2/disk.qcow2 | tee output/qcow2/disk.qcow2.sha256
