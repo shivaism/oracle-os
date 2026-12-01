@@ -20,7 +20,10 @@ esac
 cosign verify --key "$pubkey" "$image@$digest" >/dev/null
 # skopeo copies the manifest byte for byte, so the digest and its signature are unchanged.
 # (docker buildx imagetools create wraps a single image in a new, unsigned index.)
-skopeo copy --all --preserve-digests "docker://$image@$digest" "docker://$image:$channel_tag"
+# --authfile: the CI job also runs "sudo podman login", which leaves a root-owned auth file at
+# skopeo's default location that the unprivileged user cannot read.
+skopeo copy --authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" --all --preserve-digests \
+    "docker://$image@$digest" "docker://$image:$channel_tag"
 
 channel_digest="$(docker buildx imagetools inspect "$image:$channel_tag" --format '{{.Manifest.Digest}}')"
 if [ "$channel_digest" != "$digest" ]; then
