@@ -41,7 +41,7 @@ stop_qemu() {
         pid=""
     fi
 }
-# shellcheck disable=SC2329  # runs via the EXIT trap below
+# shellcheck disable=SC2317,SC2329  # runs via the EXIT trap below
 cleanup() {
     stop_qemu
     [ -z "${BOOT_TEST_LOG:-}" ] || cp "$log" "$BOOT_TEST_LOG" 2>/dev/null || true
