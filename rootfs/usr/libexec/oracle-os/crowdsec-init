@@ -42,9 +42,11 @@ for _ in $(seq 1 30); do
     sleep 2
 done
 
-cscli bouncers delete vps-firewall-bouncer -f 2>/dev/null || true
+cscli bouncers delete vps-firewall-bouncer --ignore-missing
 key="$(cscli bouncers add vps-firewall-bouncer -o raw)"
 sed -i "s|^api_key:.*|api_key: $key|" /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
-systemctl restart crowdsec-firewall-bouncer.service
+# --no-block: this unit is ordered Before= the bouncer, so a blocking restart from
+# in here waits for this very unit to finish and deadlocks.
+systemctl restart --no-block crowdsec-firewall-bouncer.service
 
 touch "$marker"
