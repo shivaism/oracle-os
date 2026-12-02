@@ -11,7 +11,10 @@ install -d -m 0755 /var/lib/crowdsec /var/lib/crowdsec/hub
 install -d -m 0700 /var/lib/crowdsec/data
 
 # Register local machine and ensure crowdsec LAPI is running.
-if [ ! -s /etc/crowdsec/local_api_credentials.yaml ] || ! grep -q '^password: .' /etc/crowdsec/local_api_credentials.yaml; then
+creds=/etc/crowdsec/local_api_credentials.yaml
+# The image ships `login: ""` / `password: ""`, so a bare `.` would match the quote.
+# Require a real, non-empty value for both before skipping registration.
+if [ ! -s "$creds" ] || ! grep -qE '^login: *"?[^" ]' "$creds" || ! grep -qE '^password: *"?[^" ]' "$creds"; then
     cscli machines add -a --force
 fi
 systemctl start crowdsec.service
@@ -23,6 +26,9 @@ systemctl is-active --quiet crowdsec.service
 
 cscli hub update
 cscli collections install crowdsecurity/sshd --force
+# The sshd collection alone does not pull in the base syslog parser (s00-raw, sets
+# evt.Parsed.program) or the date enricher, so no sshd line would ever match.
+cscli parsers install crowdsecurity/syslog-logs crowdsecurity/dateparse-enrich --force
 cscli hub upgrade
 
 sshd_parser=/etc/crowdsec/parsers/s01-parse/sshd-logs.yaml
