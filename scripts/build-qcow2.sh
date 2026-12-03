@@ -23,13 +23,19 @@ trap 'rm -f "$config"' EXIT
 printf '[customizations.kernel]\nappend = "console=ttyAMA0,115200%s"\n' "${extra_kargs:+ $extra_kargs}" > "$config"
 
 mkdir -p "$out"
-sudo podman pull "$image"
+# The builder is not digest-pinned: quay.io is not reachable from the maintainer's
+# machines, so the pin can only be read out of a CI log. Every run therefore records the
+# exact digest it ran (bootc-image-builder has already changed behaviour under us once);
+# override with BUILDER_IMAGE=<ref@sha256:...> to pin once the digest is captured.
+builder_image="${BUILDER_IMAGE:-quay.io/centos-bootc/bootc-image-builder:latest}"
+sudo podman pull "$builder_image"
+sudo podman image inspect --format 'builder image digest: {{.RepoDigests}}' "$builder_image"
 sudo podman run --rm --privileged \
     --security-opt label=type:unconfined_t \
     -v "$out:/output" \
     -v "$config:/config.toml:ro" \
     -v /var/lib/containers/storage:/var/lib/containers/storage \
-    quay.io/centos-bootc/bootc-image-builder:latest \
+    "$builder_image" \
     --type qcow2 \
     --rootfs ext4 \
     --target-arch arm64 \

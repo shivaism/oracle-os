@@ -54,7 +54,7 @@ jobs:
   build:
     if: inputs.keepalive_only != true
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: write
@@ -294,6 +294,12 @@ jobs:
             exit 0
           fi
           case "$IDLE_DAYS" in ''|*[!0-9]*) echo "keepalive_idle_days must be a number"; exit 1 ;; esac
+          # Floor the threshold: with 0, "idle >= threshold" is always true and a manual test
+          # commits on every run (an empty keepalive_idle_days=0 commit landed on main once).
+          if [ "$IDLE_DAYS" -lt 30 ]; then
+            echo "keepalive_idle_days=$IDLE_DAYS is below the floor; using 30"
+            IDLE_DAYS=30
+          fi
           last="$(git log -1 --format=%ct)"
           idle=$(( ($(date -u +%s) - last) / 86400 ))
           echo "last commit on $BRANCH is $idle day(s) old, threshold $IDLE_DAYS"
