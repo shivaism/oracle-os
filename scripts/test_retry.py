@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import types
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 try:
     import google.oauth2.credentials  # noqa: F401
@@ -214,6 +214,30 @@ class PassTest(unittest.TestCase):
         mirror.import_b('m1', {'INBOX'})
         self.assertEqual(calls, ['dateHeader', 'receivedTime'])
         self.assertEqual(mirror.b_id_for('m1'), 'b-fallback')
+
+
+class CallRetryTest(unittest.TestCase):
+    def _http_err(self, status):
+        return gm.HttpError(type('Resp', (dict,), {'status': status, 'reason': 'err'})(), b'{}')
+
+    def test_retries_transient_errors_and_succeeds(self):
+        attempts = [self._http_err(429), self._http_err(503), 'ok']
+
+        def req():
+            val = attempts.pop(0)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+        with patch('mirror_lib.time.sleep') as sleep:
+            self.assertEqual(gm.call(lambda: MagicMock(execute=req)), 'ok')
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_does_not_retry_non_transient_404(self):
+        with patch('mirror_lib.time.sleep') as sleep:
+            with self.assertRaises(gm.HttpError):
+                gm.call(lambda: MagicMock(execute=MagicMock(side_effect=self._http_err(404))))
+        sleep.assert_not_called()
 
 
 if __name__ == '__main__':

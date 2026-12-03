@@ -102,4 +102,27 @@ grep -q '✅ oracle OS image: sha256:abcdef123456' "$sec" || fail "missing boote
 [ "$(wc -l < "$sec")" -le 8 ] || fail "security.txt exceeds homelab-digest head -n 8 budget"
 grep -q 'curl -fsS -m 20 --retry 3 -K ' "$CURL_LOG" || fail "heartbeat URL passed on cmdline instead of -K"
 
+# Enabled timer that has never fired alerts once uptime exceeds 26h.
+cat > "$work/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$1" in
+    --failed) exit 0 ;;
+    is-active) exit 0 ;;
+    is-enabled) [ "${2:-}" = "restic-copy.timer" ] && echo "enabled" || echo "not-found" ;;
+    show) echo "n/a" ;;
+esac
+EOF
+chmod +x "$work/bin/systemctl"
+echo "100000.0 0.0" > "$work/uptime"
+: > "$MAIL_LOG"
+PATH="$work/bin:$PATH" \
+    VM_HEALTH_CONF="$work/conf" \
+    VM_HEALTH_STATE="$work/state" \
+    VM_HEALTH_SEC_DIR="$work/sec" \
+    VM_HEALTH_LIB="$libexec/lib.sh" \
+    VM_HEALTH_UPTIME="$work/uptime" \
+    VM_HEALTH_FORCE_BOOTC=1 \
+    bash "$libexec/vm-health"
+grep -q 'Subject: VM: restic-copy.timer has not run in over 26 hours' "$MAIL_LOG" || fail "missing never-triggered timer alert"
+
 echo "PASS: vm-health alerts, greenboot, security summary, and heartbeat checks"

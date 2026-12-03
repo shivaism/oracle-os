@@ -24,7 +24,15 @@ say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 tmp=""
 hdr=""
 staged=0
-trap 'rm -f "$tmp" "$hdr"' EXIT
+boot_rw=0
+rebooting=0
+cleanup() {
+    rm -f "$tmp" "$hdr"
+    if [ "$boot_rw" = 1 ] && [ "$rebooting" = 0 ]; then
+        mount -o remount,ro /boot 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 trap 'printf "\n"; if [ "$staged" = 1 ]; then say "Cancelled. The upgrade stays queued and applies at the next boot."; else say "Cancelled."; fi; exit 130' INT
 
 say "Step 1/4: finding the target"
@@ -97,6 +105,7 @@ staged=1
 say "OK: the queued image is the target."
 
 say "Step 4/4: finalise, check the default, and reboot"
+boot_rw=1
 mount -o remount,rw /boot 2>/dev/null || true
 if [ -e "$OSTREE_STAGED" ]; then
     say "Finalising the staged image (ostree admin finalize-staged)"
@@ -149,4 +158,5 @@ else
     sleep 10
 fi
 say "Rebooting now. Your SSH session will drop, and the VM should be back in a few minutes."
+rebooting=1
 systemctl reboot

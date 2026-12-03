@@ -42,7 +42,7 @@ jobs:
         run: |
           {
             git ls-files '*.sh'
-            git ls-files 'rootfs/usr/libexec/oracle-os/**' ':!rootfs/usr/libexec/oracle-os/gmail-mirror' ':!rootfs/usr/libexec/oracle-os/contacts-mirror'
+            git ls-files 'rootfs/usr/libexec/oracle-os/**' ':!rootfs/usr/libexec/oracle-os/gmail-mirror' ':!rootfs/usr/libexec/oracle-os/contacts-mirror' ':!rootfs/usr/libexec/oracle-os/mirror_lib.py'
             git ls-files 'rootfs/etc/greenboot/**'
           } | xargs -r shellcheck
 
@@ -51,6 +51,7 @@ jobs:
           pip3 install --quiet google-api-python-client google-auth-oauthlib
           export PYTHONDONTWRITEBYTECODE=1
           python3 -m py_compile \
+            rootfs/usr/libexec/oracle-os/mirror_lib.py \
             rootfs/usr/libexec/oracle-os/gmail-mirror \
             rootfs/usr/libexec/oracle-os/contacts-mirror \
             tools/mirror-auth \

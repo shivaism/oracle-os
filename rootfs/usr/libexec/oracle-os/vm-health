@@ -98,8 +98,13 @@ for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror
     fi
     clear "timer-off-$t"
     last="$(systemctl show "$t" -p LastTriggerUSec --value 2>/dev/null)"
-    ts="$(date -d "$last" +%s 2>/dev/null)" || continue
-    [ -n "$ts" ] || continue
+    if [ -z "$last" ] || [ "$last" = "n/a" ] || ! ts="$(date -d "$last" +%s 2>/dev/null)" || [ -z "$ts" ]; then
+        uptime_s="$(awk '{print int($1)}' "${VM_HEALTH_UPTIME:-/proc/uptime}" 2>/dev/null || echo 0)"
+        if [ "$uptime_s" -gt 93600 ]; then
+            notify "timer-$t" "VM: $t has not run in over 26 hours" "$t has never triggered (uptime > 26h)" || true
+        fi
+        continue
+    fi
     if [ $((now - ts)) -gt 93600 ]; then
         notify "timer-$t" "VM: $t has not run in over 26 hours" "$t last fired at $last" || true
     else

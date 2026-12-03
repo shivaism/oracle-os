@@ -14,11 +14,13 @@ import logging
 import os
 import sqlite3
 import sys
-import time
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mirror_lib import call  # noqa: E402
 
 log = logging.getLogger('contacts-mirror')
 
@@ -41,20 +43,6 @@ def strip_metadata(value):
     if isinstance(value, list):
         return [strip_metadata(v) for v in value]
     return value
-
-
-def call(request):
-    """Runs a People API request, retrying rate limits and server errors with backoff.
-    Keep this in sync with gmail-mirror/gmail-mirror, which has the same helper."""
-    for attempt in range(6):
-        try:
-            return request().execute()
-        except HttpError as err:
-            if err.resp.status in (429, 500, 502, 503, 504) and attempt < 5:
-                time.sleep(2 ** attempt)
-                continue
-            raise
-    raise RuntimeError('unreachable')
 
 
 class Mirror:

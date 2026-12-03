@@ -66,7 +66,7 @@ case "$*" in
         ;;
 esac
 EOF
-printf '#!/bin/bash\nexit 0\n' > "$work/bin/mount"
+printf '#!/bin/bash\necho "mount $*" >> "$CALLS"\nexit 0\n' > "$work/bin/mount"
 printf '#!/bin/bash\nexit 0\n' > "$work/bin/sleep"
 cat > "$work/bin/systemctl" <<'EOF'
 #!/bin/bash
@@ -125,5 +125,21 @@ PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIG
     bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out"
 grep -q '^systemctl reboot$' "$CALLS" || fail "--retry-failed did not upgrade"
 if grep -qxF "$new_digest" "$work/state/failed-digests"; then fail "--retry-failed left the digest on the failed list"; fi
+
+# 6. Failing after remounting /boot rw remounts /boot back to ro on exit.
+touch "$STAGED_MARKER"
+: > "$CALLS"
+cat > "$work/bin/ostree" <<'EOF'
+#!/bin/bash
+echo "ostree $*" >> "$CALLS"
+exit 1
+EOF
+chmod +x "$work/bin/ostree"
+if PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended > "$work/up.out" 2>&1; then
+    fail "finalize-staged failure did not fail oracle-upgrade"
+fi
+grep -q '^mount -o remount,ro /boot$' "$CALLS" || fail "did not remount /boot ro after step 4 failure"
 
 echo "PASS: oracle-upgrade index, single-manifest fallback, finalize, and failed-digest checks"

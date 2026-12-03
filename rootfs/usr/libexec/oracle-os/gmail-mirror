@@ -17,11 +17,13 @@ import logging
 import os
 import sqlite3
 import sys
-import time
 
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mirror_lib import call  # noqa: E402
 
 log = logging.getLogger('gmail-mirror')
 
@@ -40,20 +42,6 @@ CREATE TABLE IF NOT EXISTS listed (a_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS failed (a_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
-
-
-def call(request):
-    """Runs a Gmail request, retrying rate limits and server errors with backoff.
-    Keep this in sync with contacts-mirror/contacts-mirror, which has the same helper."""
-    for attempt in range(6):
-        try:
-            return request().execute()
-        except HttpError as err:
-            if err.resp.status in (429, 500, 502, 503, 504) and attempt < 5:
-                time.sleep(2 ** attempt)
-                continue
-            raise
-    raise RuntimeError('unreachable')
 
 
 class Mirror:
