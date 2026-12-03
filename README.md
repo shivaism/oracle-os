@@ -19,7 +19,7 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
 
 - **Declarative & tested:** Every OS change goes through `shellcheck`, Python/bash unit tests, container `smoke-test.sh`, and Cosign v2 signing before publishing.
 - **Atomic upgrades & self-healing rollback:** Builds run daily at `17:00 UTC` so `:stable` stays current; the image applies automatically in the weekly Thursday `19:00 UTC` window via `oracle-upgrade` (run it manually for urgent CVEs between windows), and `greenboot` rolls back automatically to the previous deployment if boot-critical services fail.
-- **Zero secrets in the repo:** Encrypted `systemd-creds` tokens (`/etc/*/*.cred`), alerting settings (`/etc/vm-health/`), and `/var/lib/systemd/credential.secret` live on the VM only (with `credential.secret` backed up in Vaultwarden). Persistent state lives on a 50 GB block volume labelled `state` mounted at `/var/srv/state` (`nofail`).
+- **Zero secrets in the repo:** Encrypted `systemd-creds` tokens (`/etc/*/*.cred`), alerting settings (`/etc/vm-health/`), and `/var/lib/systemd/credential.secret` live on the VM only (with the source tokens/configs backed up in Vaultwarden, since `credential.secret` is bound to `/etc/machine-id`). Persistent state lives on a 50 GB block volume labelled `state` mounted at `/var/srv/state` (`nofail`).
 
 ### Free-Tier Budget
 
@@ -192,8 +192,8 @@ sudo oracle-upgrade --retry-failed
 ### Recovery
 
 1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
-2. Restore `/var/lib/systemd/credential.secret` (`sudo install -o root -g root -m 0400 ./credential.secret /var/lib/systemd/credential.secret`) **before** restoring `/etc/*/*.cred` and `/etc/vm-health/*`.
-3. Update `/root/.ssh/known_hosts` on `homelab` for `oracle-status` and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
+2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}`.
+3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R vpn.shiva.co` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
 ### Rolling Back to Ubuntu After a Cutover
 
