@@ -224,9 +224,9 @@ cat "$results"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "### Smoke test"
-        echo '```'
+        printf '%s\n' '```'
         cat "$results"
-        echo '```'
+        printf '%s\n' '```'
     } >> "$GITHUB_STEP_SUMMARY"
 fi
 
