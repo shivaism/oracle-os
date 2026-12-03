@@ -85,6 +85,10 @@ check "service users" check_sysusers
 check_scripts() {
     local s
     for s in /usr/libexec/oracle-os/*; do
+        [ -f "$s" ] || continue
+        case "$s" in
+            *.pyc) continue ;;
+        esac
         test -x "$s"
         if head -n 1 "$s" | grep -q python; then
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"
