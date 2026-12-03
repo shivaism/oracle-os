@@ -30,6 +30,7 @@ mkdir -p "$out"
 builder_image="${BUILDER_IMAGE:-quay.io/centos-bootc/bootc-image-builder:latest}"
 sudo podman pull "$builder_image"
 sudo podman image inspect --format 'builder image digest: {{.RepoDigests}}' "$builder_image"
+sudo podman pull --arch=arm64 "$image"
 sudo podman run --rm --privileged \
     --security-opt label=type:unconfined_t \
     -v "$out:/output" \
