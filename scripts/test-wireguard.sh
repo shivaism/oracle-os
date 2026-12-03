@@ -94,4 +94,18 @@ if PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_
     fail "invalid route destination was accepted"
 fi
 
+# 4. systemctl enable + non-blocking start (avoids After=vps-wireguard deadlock).
+cat > "$work/bin/systemctl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "$SYSTEMCTL_OUT"
+EOF
+chmod +x "$work/bin/systemctl"
+export SYSTEMCTL_OUT="$work/systemctl.out"
+printf '203.0.113.10 443 tcp\n' > "$work/state/routes"
+PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" \
+    ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 \
+    bash "$script"
+grep -q '^enable wg-quick@wg-clients wg-quick@wg-home$' "$SYSTEMCTL_OUT" || fail "missing systemctl enable"
+grep -q '^start --no-block wg-quick@wg-clients wg-quick@wg-home$' "$SYSTEMCTL_OUT" || fail "missing systemctl start --no-block"
+
 echo "PASS: vps-wireguard nftables generation and validation"

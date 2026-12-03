@@ -137,5 +137,7 @@ nft -c -f "$tmp_nft"
 nft -f "$tmp_nft"
 
 if [ -z "${ORACLE_WG_NO_SYSTEMCTL:-}" ]; then
-    systemctl enable --now wg-quick@wg-clients wg-quick@wg-home
+    # --no-block avoids deadlocking when run inside vps-wireguard.service (wg-quick@* is After=vps-wireguard).
+    systemctl enable wg-quick@wg-clients wg-quick@wg-home
+    systemctl start --no-block wg-quick@wg-clients wg-quick@wg-home
 fi
