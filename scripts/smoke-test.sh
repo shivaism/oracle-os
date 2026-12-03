@@ -233,4 +233,3 @@ fi
 if [ ! -s "$results" ] || grep -q '^FAIL' "$results"; then
     exit 1
 fi
-```[cite: 1]
