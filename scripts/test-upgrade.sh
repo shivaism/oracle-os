@@ -66,7 +66,11 @@ case "$*" in
         ;;
 esac
 EOF
-printf '#!/bin/bash\necho "mount %s" >> "$CALLS"\nexit 0\n' '$*' > "$work/bin/mount"
+cat <<'EOF' > "$work/bin/mount"
+#!/bin/bash
+echo "mount $*" >> "$CALLS"
+exit 0
+EOF
 printf '#!/bin/bash\nexit 0\n' > "$work/bin/sleep"
 cat > "$work/bin/systemctl" <<'EOF'
 #!/bin/bash
