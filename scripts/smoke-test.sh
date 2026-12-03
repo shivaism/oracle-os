@@ -9,7 +9,9 @@ image="${1:?usage: smoke-test.sh <image>}"
 results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
 
-if ! docker run --rm -i --cap-add=NET_ADMIN -e ORACLE_SCOPE="${ORACLE_SCOPE:-ghcr.io/shivaism/oracle-os}" \
+if ! docker run --rm -i --cap-add=NET_ADMIN \
+    -e ORACLE_SCOPE="${ORACLE_SCOPE:-ghcr.io/shivaism/oracle-os}" \
+    -e PYTHONDONTWRITEBYTECODE=1 \
     --entrypoint /bin/bash "$image" -s > "$results" 2>&1 <<'CHECKS'
 set -eu
 check() {
@@ -87,13 +89,18 @@ check_scripts() {
     for s in /usr/libexec/oracle-os/*; do
         [ -f "$s" ] || continue
         case "$s" in
-            *.pyc) continue ;;
+            *__pycache__|*.pyc) continue ;;
         esac
-        test -x "$s"
-        if head -n 1 "$s" | grep -q python; then
+        if [[ "$s" == *.py ]]; then
+            test ! -x "$s"
             python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"
         else
-            bash -n "$s"
+            test -x "$s"
+            if head -n 1 "$s" | grep -q python; then
+                python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$s"
+            else
+                bash -n "$s"
+            fi
         fi
     done
     test "$(readlink /usr/bin/oracle-upgrade)" = /usr/libexec/oracle-os/oracle-upgrade
@@ -226,3 +233,4 @@ fi
 if [ ! -s "$results" ] || grep -q '^FAIL' "$results"; then
     exit 1
 fi
+```[cite: 1]

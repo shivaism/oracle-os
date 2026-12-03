@@ -3,6 +3,8 @@
 # rolls the VM back if a boot or required service fails.
 FROM quay.io/fedora/fedora-bootc:latest
 
+ENV PYTHONDONTWRITEBYTECODE=1
+
 # Configure CrowdSec's official signed RPM repository (EL9 aarch64 builds work on Fedora).
 RUN set -eux; \
     cat <<'EOF' > /etc/yum.repos.d/crowdsec.repo
@@ -73,6 +75,8 @@ RUN set -eux; \
         /etc/greenboot/check/required.d/50-oracle-services.sh \
         /etc/greenboot/red.d/50-oracle-boot-failed \
         /etc/greenboot/green.d/50-oracle-boot-ok \
+    && chmod 0644 /usr/libexec/oracle-os/mirror_lib.py \
+    && find /usr/libexec/oracle-os -name '__pycache__' -o -name '*.pyc' -exec rm -rf {} + \
     && ln -sf /usr/libexec/oracle-os/oracle-upgrade /usr/bin/oracle-upgrade \
     && ln -sf /usr/libexec/oracle-os/vps-wireguard /usr/bin/vps-wireguard \
     && ln -sf /usr/libexec/oracle-os/vm-health /usr/bin/vm-health \
