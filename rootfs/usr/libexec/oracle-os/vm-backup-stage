@@ -34,7 +34,10 @@ gen="$stage_root/backup-stage.gen.$$"
 newlink="$stage_root/.backup-stage.new.$$"
 cleanup() { rm -rf "$gen" "$newlink"; }
 trap cleanup EXIT
-install -d -m 0700 "$gen"
+# 0711, not 0700: the dump steps drop privileges to each database owner, whose python
+# must traverse this directory to reach its own 0700 leaf. The normalisation pass at
+# the end tightens everything to 0700 once no more privilege drops happen.
+install -d -m 0711 "$gen"
 
 shopt -s nullglob
 confs=("$list_dir"/*.conf)
@@ -45,6 +48,9 @@ dump_db() {
     # $1 app, $2 db path, $3 owner. Drop privileges to the database owner so any -wal
     # or -shm files created during the backup are owned by the service, never by root;
     # raise the busy timeout well past the mirror writers'; verify the copy.
+    # The dumps parent stays root-owned 0711: traversable by every dump owner, listable
+    # by none.
+    install -d -m 0711 "$gen/dumps"
     install -d -m 0700 -o "$3" "$gen/dumps/$1"
     runuser -u "$3" -- python3 - "$2" "$gen/dumps/$1/state.sqlite3" <<'PY'
 import sqlite3, sys
@@ -117,7 +123,7 @@ ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     if [ -f "$secret" ]; then
         printf 'credential-fingerprint %s\n' "$(sha256sum "$secret" | cut -d' ' -f1)"
     fi
-    (cd "$gen" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    (cd "$gen" && find . -type f ! -name STAGE_MANIFEST -print0 | sort -z | xargs -0 sha256sum)
 } > "$gen/STAGE_MANIFEST"
 chown "$stage_user" "$gen/STAGE_MANIFEST"
 chmod 0600 "$gen/STAGE_MANIFEST"
