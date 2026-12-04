@@ -1,0 +1,1 @@
+restrict,command="/usr/libexec/oracle-os/vm-backup-stream" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJI/RUZyvnxbaMhCdcSbQ06QvncRqvQy9MOGvlrMa+3g oracle backup pull
