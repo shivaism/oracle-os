@@ -1,0 +1,22 @@
+name: Auto-merge Dependabot PRs
+
+# Enables auto-merge on Dependabot pull requests. GitHub merges them only after the required
+# checks pass, so this relies on branch protection on main requiring the lint and build checks.
+on:
+  pull_request:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Enable auto-merge (squash) for this pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$PR_URL"

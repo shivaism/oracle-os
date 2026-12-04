@@ -221,7 +221,9 @@ jobs:
       - name: Resolve the newest cosign release at least 7 days old
         if: steps.decide.outputs.publish == 'true'
         id: cosign-version
-        run: scripts/resolve-cosign-version.sh
+        env:
+          RELEASE_REPO: sigstore/cosign
+        run: scripts/resolve-release-version.sh
 
       - name: Install cosign
         if: steps.decide.outputs.publish == 'true'

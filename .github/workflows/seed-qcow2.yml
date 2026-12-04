@@ -24,7 +24,9 @@ jobs:
 
       - name: Resolve the newest cosign release at least 7 days old
         id: cosign-version
-        run: scripts/resolve-cosign-version.sh
+        env:
+          RELEASE_REPO: sigstore/cosign
+        run: scripts/resolve-release-version.sh
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

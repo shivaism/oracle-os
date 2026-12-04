@@ -21,10 +21,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Resolve the newest actionlint release at least 7 days old
+        id: actionlint-version
+        env:
+          RELEASE_REPO: rhysd/actionlint
+        run: scripts/resolve-release-version.sh
+
       - name: Install shellcheck and actionlint
         env:
-          # Pinned: "latest" silently changes the lint rules under the repo. Bump deliberately.
-          ACTIONLINT_VERSION: v1.7.12
+          ACTIONLINT_VERSION: ${{ steps.actionlint-version.outputs.version }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q shellcheck
@@ -86,7 +91,7 @@ jobs:
           scripts/test-greenboot.sh
           scripts/test-sigpolicy.sh
           scripts/test-state-rollback.sh
-          scripts/test-resolve-cosign-version.sh
+          scripts/test-resolve-release-version.sh
 
       - name: README and secret hygiene check
         run: scripts/check-docs.sh
