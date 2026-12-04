@@ -22,7 +22,13 @@ die() {
     exit 1
 }
 
-json="$(curl --proto '=https,file' --proto-redir '=https,file' --retry 5 --retry-delay 10 -fsSL "$releases_url")" ||
+# Unauthenticated API calls share a low rate limit per runner IP, so pass a token when one is set.
+auth=()
+if [ -n "${GH_TOKEN:-}" ]; then
+    auth=(-H "Authorization: Bearer $GH_TOKEN")
+fi
+
+json="$(curl --proto '=https,file' --proto-redir '=https,file' --retry 5 --retry-delay 10 -fsSL ${auth[@]+"${auth[@]}"} "$releases_url")" ||
     die "could not fetch releases from $releases_url"
 
 cutoff=$(( now_epoch - min_age_days * 86400 ))

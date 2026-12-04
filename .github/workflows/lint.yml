@@ -26,6 +26,7 @@ jobs:
         id: actionlint-version
         env:
           RELEASE_REPO: rhysd/actionlint
+          GH_TOKEN: ${{ github.token }}
           RELEASE_MIN_AGE_DAYS: "0"
         run: scripts/resolve-release-version.sh
 

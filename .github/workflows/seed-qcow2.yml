@@ -26,6 +26,7 @@ jobs:
         id: cosign-version
         env:
           RELEASE_REPO: sigstore/cosign
+          GH_TOKEN: ${{ github.token }}
           RELEASE_MIN_AGE_DAYS: "0"
         run: scripts/resolve-release-version.sh
 

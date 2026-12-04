@@ -36,6 +36,7 @@ jobs:
         id: cosign-version
         env:
           RELEASE_REPO: sigstore/cosign
+          GH_TOKEN: ${{ github.token }}
           RELEASE_MIN_AGE_DAYS: "0"
         run: scripts/resolve-release-version.sh
 
@@ -48,6 +49,13 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q podman skopeo
+
+      - name: Allow plain HTTP to the local test registry
+        # skopeo (used by promote-image.sh) and podman otherwise insist on TLS for localhost:5000.
+        run: |
+          sudo install -d /etc/containers/registries.conf.d
+          printf '[[registry]]\nlocation = "localhost:5000"\ninsecure = true\n' \
+            | sudo tee /etc/containers/registries.conf.d/compat-test.conf >/dev/null
 
       - name: Generate throwaway signing keys
         env:
