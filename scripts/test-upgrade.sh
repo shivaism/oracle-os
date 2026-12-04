@@ -122,15 +122,52 @@ grep -q 'Skipping' "$work/up.out" || fail "failed digest was not reported as ski
 [ ! -s "$CALLS" ] || fail "failed digest still ran ostree/reboot: $(cat "$CALLS")"
 [ ! -e "$work/state/upgrade-expect" ] || fail "skipped digest wrote upgrade-expect"
 
-# 5. --retry-failed forgets the digest and upgrades normally.
+# 5. --retry-failed upgrades despite the failed digest, and the digest stays on the failed
+#    list: only the greenboot green hook clears it, after the retried image boots green.
 : > "$CALLS"
 PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
     ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
     bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out"
 grep -q '^systemctl reboot$' "$CALLS" || fail "--retry-failed did not upgrade"
-if grep -qxF "$new_digest" "$work/state/failed-digests"; then fail "--retry-failed left the digest on the failed list"; fi
+grep -qxF "$new_digest" "$work/state/failed-digests" || fail "--retry-failed forgot the digest before it booted green"
+
+# 5b. A --retry-failed run whose staging fails must keep the digest on the failed list
+#     (the memory of the earlier failure is not lost to a failed staging attempt).
+: > "$CALLS"
+cat > "$work/bin/bootc" <<'EOF'
+#!/bin/bash
+case "$*" in
+    "status --json")
+        printf '{"status":{"booted":{"image":{"imageDigest":"%s"}},"staged":{"image":{"imageDigest":"%s"}}}}\n' \
+            "$BOOTED_DIGEST" "${STAGED_DIGEST:-}"
+        ;;
+    upgrade) echo "Staging upgrade..." >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/bootc"
+if PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out" 2>&1; then
+    fail "--retry-failed did not fail on a failing bootc upgrade"
+fi
+grep -qxF "$new_digest" "$work/state/failed-digests" || fail "a failed staging attempt forgot the failed digest"
+
+# Restore the working bootc stub for the remaining tests.
+cat > "$work/bin/bootc" <<'EOF'
+#!/bin/bash
+case "$*" in
+    "status --json")
+        printf '{"status":{"booted":{"image":{"imageDigest":"%s"}},"staged":{"image":{"imageDigest":"%s"}}}}\n' \
+            "$BOOTED_DIGEST" "${STAGED_DIGEST:-}"
+        ;;
+    upgrade) echo "Staging upgrade..." ;;
+esac
+EOF
+chmod +x "$work/bin/bootc"
 
 # 6. Failing after remounting /boot rw remounts /boot back to ro on exit.
+#    (Clear the failed-digest list first: test 5 deliberately left the digest on it.)
+rm -f "$work/state/failed-digests"
 touch "$STAGED_MARKER"
 : > "$CALLS"
 cat > "$work/bin/ostree" <<'EOF'
