@@ -21,10 +21,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Resolve the newest actionlint release at least 7 days old
+      - name: Resolve the latest actionlint release
+        # No cooldown, matching homelab-os: lint tools track latest so new rules surface quickly.
         id: actionlint-version
         env:
           RELEASE_REPO: rhysd/actionlint
+          RELEASE_MIN_AGE_DAYS: "0"
         run: scripts/resolve-release-version.sh
 
       - name: Install shellcheck and actionlint
