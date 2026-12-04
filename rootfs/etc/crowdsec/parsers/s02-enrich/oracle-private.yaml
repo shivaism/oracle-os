@@ -5,8 +5,8 @@
 name: oracle-private-whitelist
 whitelist:
   reason: "oracle vm tunnel and private traffic"
+  # ip: entries are bare addresses only; ranges and prefixes belong under cidr:.
   cidr:
     - "10.0.0.0/8"
-  ip:
     - "127.0.0.0/8"
     - "::1/128"
