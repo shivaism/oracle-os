@@ -1,0 +1,105 @@
+name: Cosign compatibility
+
+# Signs a throwaway image with the cosign release the build pins, using the real publish and
+# promote scripts, then checks that podman with the VM's signature policy accepts the signed
+# image and rejects an unsigned one. Uses a generated key and a local registry; nothing is pushed
+# to GHCR and no repository secrets are used.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/publish-image.sh"
+      - "scripts/promote-image.sh"
+      - "scripts/resolve-release-version.sh"
+      - ".github/workflows/cosign-compat.yml"
+      - ".github/workflows/build.yml"
+      - "rootfs/etc/containers/policy.json"
+      - "rootfs/etc/containers/registries.d/**"
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5000:5000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve the cosign release the build uses
+        id: cosign-version
+        env:
+          RELEASE_REPO: sigstore/cosign
+        run: scripts/resolve-release-version.sh
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ steps.cosign-version.outputs.version }}
+
+      - name: Install podman
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman skopeo
+
+      - name: Generate throwaway signing keys
+        env:
+          COSIGN_PASSWORD: ""
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          cd "$RUNNER_TEMP/keys"
+          cosign generate-key-pair
+          cosign generate-key-pair --output-key-prefix other
+          cosign version
+
+      - name: Build a tiny image and publish it signed through the real script
+        env:
+          COSIGN_PASSWORD: ""
+          COSIGN_ALLOW_HTTP_REGISTRY: "1"
+          KEYS: ${{ runner.temp }}/keys
+        run: |
+          printf 'FROM scratch\nLABEL org.oracle-os.compat-test=1\n' | docker build -t oracle-os:labelled -
+          COSIGN_PRIVATE_KEY="$(cat "$KEYS/cosign.key")" \
+            scripts/publish-image.sh oracle-os:labelled localhost:5000/test/oracle-os sha-compat
+          COSIGN_ALLOW_HTTP_REGISTRY=1 \
+            scripts/promote-image.sh localhost:5000/test/oracle-os sha-compat stable "$KEYS/cosign.pub"
+
+      - name: Record how the signature is stored
+        run: |
+          echo "### Registry tags after signing" >> "$GITHUB_STEP_SUMMARY"
+          curl -fsS http://localhost:5000/v2/test/oracle-os/tags/list | jq -r '.tags[]' | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish an unsigned image for the negative check
+        run: |
+          printf 'FROM scratch\nLABEL org.oracle-os.compat-test=unsigned\n' | docker build -t oracle-os:unsigned -
+          docker tag oracle-os:unsigned localhost:5000/test/oracle-os:unsigned
+          docker push localhost:5000/test/oracle-os:unsigned
+
+      - name: Install the VM's signature policy and registry config for this test
+        # Same files the VM ships, pointed at the local registry. Only the registry host differs.
+        run: |
+          sudo install -d /etc/containers/registries.d
+          printf 'docker:\n  localhost:5000:\n    use-sigstore-attachments: true\n' \
+            | sudo tee /etc/containers/registries.d/compat-test.yaml >/dev/null
+          jq '.transports.docker = {"localhost:5000/test/oracle-os": [{"type": "sigstoreSigned", "keyPath": "'"$RUNNER_TEMP"'/keys/cosign.pub", "signedIdentity": {"type": "matchRepository"}}]}' \
+            rootfs/etc/containers/policy.json > "$RUNNER_TEMP/policy.json"
+          jq -r '.transports.docker | keys[]' "$RUNNER_TEMP/policy.json"
+
+      - name: Podman accepts the signed image and rejects the unsigned one
+        run: |
+          set -x
+          podman pull --tls-verify=false --signature-policy "$RUNNER_TEMP/policy.json" \
+            localhost:5000/test/oracle-os:stable
+          if podman pull --tls-verify=false --signature-policy "$RUNNER_TEMP/policy.json" \
+            localhost:5000/test/oracle-os:unsigned; then
+            echo "FAIL: podman accepted an unsigned image" >&2
+            exit 1
+          fi
+          echo "PASS: signed image accepted, unsigned image rejected"
