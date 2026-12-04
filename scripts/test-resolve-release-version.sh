@@ -26,7 +26,7 @@ JSON
 export RELEASE_REPO=example/tool RELEASE_RELEASES_URL="file://$work/releases.json" RELEASE_NOW_EPOCH="$now"
 
 # 1. Newest stable release older than 7 days wins (v3.2.0 is too new, v3.1.5 and v3.1.4 are excluded).
-got="$(GITHUB_OUTPUT= "$script")" || fail "resolver failed on a feed with a mature release"
+got="$(GITHUB_OUTPUT='' "$script")" || fail "resolver failed on a feed with a mature release"
 [ "$got" = "v3.1.3" ] || fail "expected v3.1.3, got '$got'"
 
 # 2. GITHUB_OUTPUT gets a version= line.
@@ -35,16 +35,16 @@ GITHUB_OUTPUT="$out" "$script" >/dev/null || fail "resolver failed when writing 
 grep -qx 'version=v3.1.3' "$out" || fail "GITHUB_OUTPUT missing version=v3.1.3: $(cat "$out")"
 
 # 3. A longer cooldown pushes the choice further back.
-got="$(RELEASE_MIN_AGE_DAYS=30 GITHUB_OUTPUT= "$script")" || fail "resolver failed with a 30-day cooldown"
+got="$(RELEASE_MIN_AGE_DAYS=30 GITHUB_OUTPUT='' "$script")" || fail "resolver failed with a 30-day cooldown"
 [ "$got" = "v3.1.2" ] || fail "expected v3.1.2 with 30-day cooldown, got '$got'"
 
 # 4. No release old enough: fail rather than guess.
-if RELEASE_MIN_AGE_DAYS=365 GITHUB_OUTPUT= "$script" >/dev/null 2>&1; then
+if RELEASE_MIN_AGE_DAYS=365 GITHUB_OUTPUT='' "$script" >/dev/null 2>&1; then
     fail "resolver succeeded with no mature release"
 fi
 
 # 5. Unreachable feed: fail.
-if RELEASE_RELEASES_URL="file://$work/missing.json" GITHUB_OUTPUT= "$script" >/dev/null 2>&1; then
+if RELEASE_RELEASES_URL="file://$work/missing.json" GITHUB_OUTPUT='' "$script" >/dev/null 2>&1; then
     fail "resolver succeeded with a missing feed"
 fi
 
