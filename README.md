@@ -103,7 +103,7 @@ If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced
 
 Each mirror (`drive-mirror`, `contacts-mirror`, `gmail-mirror`) runs under its own unit and `systemd-creds` encrypted tokens (test safely with `--dry-run`); `contacts-mirror` and `gmail-mirror` run under pinned UIDs, `drive-mirror` is stateless and uses a `DynamicUser`, and `restic-copy` runs as `repo-copy`:
 
-- **Drive (`drive-mirror.timer`, `04:00 UTC`):** One-way `rclone sync` from Main Account to Mirror Account (`drive.file` scope).
+- **Drive (`drive-mirror.timer`, `04:00 UTC`):** One-way `rclone sync` from Main Account to Mirror Account (`drive.file` scope); deletions move to Mirror Account's trash for 30 days. A run that would delete more than `MAX_DELETE` files (default 1000) aborts as a guard against accidental mass deletion; for an intended mass deletion, override once with a higher limit — `sudo systemctl set-environment MAX_DELETE=<count>`, start the service, then `sudo systemctl unset-environment MAX_DELETE` — sizing the count above the pending-deletion figure in the journal, since deletions accumulate across aborted runs.
 - **Contacts (`contacts-mirror.timer`, `05:00 UTC`):** Syncs Main Account contacts and groups into Mirror Account.
 - **Gmail (`gmail-mirror.timer`, `06:00 UTC`):** Replays Main Account Gmail history into Mirror Account (`gmail.modify` moves deletions to Trash; sweep aborts if >1,000 messages disappear at once).
 

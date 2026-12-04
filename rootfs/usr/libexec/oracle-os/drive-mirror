@@ -6,21 +6,31 @@
 # A file deleted from A is deleted in B too, but rclone sends it to B's Google Drive Trash, which
 # keeps it for 30 days. The mirror only sees files it created in B (drive.file scope), so anything
 # added to B by hand is left alone. --max-delete stops a run that would remove too much, such as
-# an empty or unreadable source.
+# an empty or unreadable source; a tripped run exits failed and logs a recovery hint.
 set -euo pipefail
 
 src="personal-oracle:"
 dest="workspace-oracle:"
+max_delete="${MAX_DELETE:-1000}"
 
 # rclone saves refreshed Drive tokens back to its config, and the credential is read-only, so
 # work on a copy in /run (tmpfs), which systemd wipes when the job ends.
 config="$RUNTIME_DIRECTORY/rclone.conf"
 install -m 0600 "$CREDENTIALS_DIRECTORY/rclone.conf" "$config"
 
+sync_log="$(mktemp "$RUNTIME_DIRECTORY/sync-log.XXXXXX")"
+
+rc=0
 rclone sync "$src" "$dest" \
     --config "$config" \
-    --max-delete 1000 \
+    --max-delete "$max_delete" \
     --track-renames \
     --fast-list \
     --log-level INFO \
-    ${@+"$@"}
+    ${@+"$@"} 2>&1 | tee -- "$sync_log" || rc=$?
+
+if [ "$rc" -ne 0 ] && grep -qi 'max-delete' "$sync_log"; then
+    printf '%s mirror tripped --max-delete (%s); if expected, set a higher MAX_DELETE for one run (systemctl set-environment) and start the service again\n' \
+        "$(date -Is)" "$max_delete" >&2
+fi
+exit "$rc"
