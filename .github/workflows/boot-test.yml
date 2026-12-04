@@ -50,7 +50,11 @@ jobs:
         env:
           BOOT_TEST_LOG: ${{ runner.temp }}/boot-console.log
           TIMEOUT: ${{ inputs.timeout }}
-        run: scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2" "$TIMEOUT"
+        run: |
+          case "$TIMEOUT" in
+            ''|*[!0-9]*) echo "timeout must be a number of seconds; got '$TIMEOUT'" >&2; exit 1 ;;
+          esac
+          scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2" "$TIMEOUT"
 
       - name: Upload the console log
         if: always()

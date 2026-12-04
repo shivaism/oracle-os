@@ -27,12 +27,17 @@ jobs:
         with:
           cosign-release: 'v2.6.5'
 
-      - name: Verify the published image signature before baking it
+      - name: Verify the published image signature and pin its digest
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          cosign verify --key rootfs/etc/containers/oracle-image-signing.pub \
-            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}" >/dev/null
+          # Pin the digest whose signature was verified: if :stable moves between this step
+          # and the build, the seed must still be the image that was checked.
+          digest="$(cosign verify --key rootfs/etc/containers/oracle-image-signing.pub \
+            "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}" \
+            | jq -re '.[0].critical.image."docker-manifest-digest"')"
+          echo "verified digest: $digest"
+          echo "VERIFIED_DIGEST=$digest" >> "$GITHUB_ENV"
 
       - name: Install podman
         run: |
@@ -46,11 +51,9 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build arm64 qcow2 via bootc-image-builder
-        env:
-          TAG: ${{ inputs.tag }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          scripts/build-qcow2.sh "ghcr.io/${owner}/oracle-os:${TAG}" "$PWD/output"
+          scripts/build-qcow2.sh "ghcr.io/${owner}/oracle-os@${VERIFIED_DIGEST}" "$PWD/output"
 
       - name: Checksum the seed image
         run: sha256sum output/qcow2/disk.qcow2 | tee output/qcow2/disk.qcow2.sha256

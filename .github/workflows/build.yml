@@ -71,6 +71,7 @@ jobs:
         with:
           repository: shivaism/client-setup
           ssh-key: ${{ secrets.CLIENT_SETUP_DEPLOY_KEY }}
+          persist-credentials: false
           path: build-deps/client-setup
 
       - name: Stub client-setup for fork PRs
@@ -107,7 +108,9 @@ jobs:
           tags: oracle-os:candidate
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          # No cache-to on schedule runs: no-cache ignores cache-from anyway, and writing a
+          # multi-GB cache daily only churns the 10 GB repo cache that push/PR builds reuse.
+          cache-to: ${{ (github.event_name != 'pull_request' && github.event_name != 'schedule') && 'type=gha,mode=max' || '' }}
 
       - name: Smoke test
         run: |-
@@ -116,9 +119,8 @@ jobs:
 
       - name: Fingerprint image contents
         run: |
-          scripts/image-fingerprint.sh --list oracle-os:candidate > "$RUNNER_TEMP/fingerprint-files.txt"
-          printf 'hostname-file %s\n' "$(sha256sum rootfs/etc/hostname | cut -d' ' -f1)" \
-            >> "$RUNNER_TEMP/fingerprint-files.txt"
+          scripts/image-fingerprint.sh --list --hostname-file rootfs/etc/hostname \
+            oracle-os:candidate > "$RUNNER_TEMP/fingerprint-files.txt"
           echo "FINGERPRINT=$(sha256sum "$RUNNER_TEMP/fingerprint-files.txt" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
       - name: Upload fingerprint file list
@@ -139,6 +141,14 @@ jobs:
             cat "$RUNNER_TEMP/package-diff.md"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Decide whether to publish
         id: decide
         env:
@@ -158,20 +168,49 @@ jobs:
             publish=true
             reason="forced by workflow input"
           else
-            published=""
-            if command -v skopeo >/dev/null 2>&1; then
-              published="$(skopeo inspect --format "{{ index .Labels \"$label\" }}" "docker://$IMAGE:stable" 2>/dev/null || true)"
-            fi
-            if [ -z "$published" ]; then
-              published="$(docker buildx imagetools inspect "$IMAGE:stable" \
-                --format "{{ index .Image.Config.Labels \"$label\" }}" 2>/dev/null || true)"
-            fi
-            [ "$published" = "<no value>" ] && published=""
-            if [ -n "$published" ] && [ "$published" = "$FINGERPRINT" ]; then
-              reason="image contents unchanged since the published :stable"
-            else
+            # Authenticated (logged in above) and fail closed: a registry hiccup must not
+            # masquerade as "contents changed" and publish every day. A confirmed-missing
+            # :stable is the one legitimate empty read (the first publish).
+            exists=no
+            for _ in 1 2 3; do
+              if docker buildx imagetools inspect "$IMAGE:stable" >/dev/null 2>&1; then
+                exists=yes
+                break
+              fi
+              sleep 5
+            done
+            if [ "$exists" = no ] && docker buildx imagetools inspect "$IMAGE:stable" 2>&1 >/dev/null |
+                grep -qiE 'not found|no such|unknown'; then
               publish=true
-              reason="image contents changed, or no published fingerprint found"
+              reason="no published :stable yet"
+            elif [ "$exists" = no ]; then
+              echo "could not read :stable from GHCR; refusing to guess (fail closed)" >&2
+              exit 1
+            else
+              published=""
+              for _ in 1 2 3; do
+                published="$(docker buildx imagetools inspect "$IMAGE:stable" \
+                  --format "{{ index .Image.Config.Labels \"$label\" }}" 2>/dev/null || true)"
+                if [ -n "$published" ] && [ "$published" != "<no value>" ]; then
+                  break
+                fi
+                # An existing :stable with no label is a real state (publish); a failed read
+                # is not. A plain inspect succeeding here proves the registry is reachable.
+                if docker buildx imagetools inspect "$IMAGE:stable" >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 5
+              done
+              [ "$published" = "<no value>" ] && published=""
+              if [ -n "$published" ] && [ "$published" != "$FINGERPRINT" ]; then
+                publish=true
+                reason="image contents changed since the published :stable"
+              elif [ -z "$published" ]; then
+                publish=true
+                reason="no fingerprint label on the published :stable"
+              else
+                reason="image contents unchanged since the published :stable"
+              fi
             fi
           fi
 
@@ -183,14 +222,6 @@ jobs:
             echo "- Reason: $reason"
             echo "- Fingerprint: \`$FINGERPRINT\`"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Log in to GitHub Container Registry
-        if: steps.decide.outputs.publish == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install cosign
         if: steps.decide.outputs.publish == 'true'
@@ -214,15 +245,24 @@ jobs:
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q podman qemu-system-arm qemu-utils qemu-efi-aarch64
+          # skopeo is required by promote-image.sh below; do not rely on the runner image
+          # happening to ship it.
+          sudo apt-get install -y -q podman qemu-system-arm qemu-utils qemu-efi-aarch64 skopeo
 
       - name: Build the boot-test disk from the pushed candidate
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
+          # The candidate is already in the local Docker store: copy it into podman from
+          # there instead of round-tripping ~2 GB through GHCR.
+          src="docker-daemon:$IMAGE:$VERSION_TAG"
+          if ! sudo podman pull --arch=arm64 "$src" 2>/dev/null; then
+            echo "docker-daemon pull failed; falling back to GHCR"
+            printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+            src="$IMAGE:$VERSION_TAG"
+          fi
+          scripts/build-qcow2.sh "$src" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
 
       - name: Boot the candidate under QEMU
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
@@ -238,6 +278,15 @@ jobs:
           path: ${{ runner.temp }}/boot-console.log
           retention-days: 14
           if-no-files-found: ignore
+
+      - name: Refuse to skip the boot test without force
+        if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test == true
+        run: |
+          if [ "${{ inputs.force }}" != "true" ]; then
+            echo "::error::skip_boot_test requires force=true; an untested image must be an explicit decision"
+            exit 1
+          fi
+          echo "skip_boot_test is force-backed; promoting without the boot test"
 
       - name: Promote the candidate to :stable
         if: steps.decide.outputs.publish == 'true'

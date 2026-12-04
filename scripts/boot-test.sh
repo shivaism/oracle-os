@@ -103,8 +103,13 @@ attempt() {
         *) echo "the image booted green but with failed units: $marker" >&2; return 1 ;;
     esac
 
-    # shellcheck disable=SC2016  # $1 is expanded by the inner bash, on purpose
-    banner="$(timeout 20 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 15 line <&3; printf "%s" "$line"' _ "$port" 2>/dev/null || true)"
+    banner=""
+    for _ in 1 2 3; do
+        # shellcheck disable=SC2016  # $1 is expanded by the inner bash, on purpose
+        banner="$(timeout 20 bash -c 'exec 3<>"/dev/tcp/127.0.0.1/$1"; IFS= read -r -t 15 line <&3; printf "%s" "$line"' _ "$port" 2>/dev/null || true)"
+        case "$banner" in SSH-*) break ;; esac
+        sleep 5
+    done
     case "$banner" in
         SSH-*) echo "sshd answered: $banner" ;;
         *) echo "sshd did not answer on the forwarded port (got: '${banner}')" >&2; return 1 ;;

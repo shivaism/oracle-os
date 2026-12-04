@@ -22,11 +22,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install shellcheck and actionlint
+        env:
+          # Pinned: "latest" silently changes the lint rules under the repo. Bump deliberately.
+          ACTIONLINT_VERSION: v1.7.12
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q shellcheck
-          tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/rhysd/actionlint/releases/latest)"
-          tag="${tag##*/}"
+          tag="$ACTIONLINT_VERSION"
           [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)*$ ]] || { echo "unexpected actionlint tag: $tag" >&2; exit 1; }
           ver="${tag#v}"
           base="https://github.com/rhysd/actionlint/releases/download/${tag}"

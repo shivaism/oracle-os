@@ -22,14 +22,21 @@
 #   scripts/image-fingerprint.sh <image>          print the fingerprint
 #   scripts/image-fingerprint.sh --list <image>   print the per-file lines it's
 #                                                 built from, to diff two builds
+#   --hostname-file <path>   also contribute "hostname-file <sha256>" as a line:
+#                            /etc/hostname is masked inside the fingerprint container,
+#                            so its hash is taken from the repo file instead
 set -euo pipefail
 
 list=false
-if [ "${1:-}" = "--list" ]; then
-    list=true
-    shift
-fi
-image="${1:?usage: image-fingerprint.sh [--list] <image>}"
+hostname_file=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --list) list=true; shift ;;
+        --hostname-file) hostname_file="${2:?--hostname-file needs a path}"; shift 2 ;;
+        *) break ;;
+    esac
+done
+image="${1:?usage: image-fingerprint.sh [--list] [--hostname-file <path>] <image>}"
 
 lines() {
     # A fixed hostname and no network keep Docker's injected files stable, and
@@ -55,8 +62,19 @@ rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH} %{SIGMD5}\n' | s
 SCRIPT
 }
 
+extra=""
+if [ -n "$hostname_file" ]; then
+    extra="hostname-file $(sha256sum "$hostname_file" | cut -d' ' -f1)"
+fi
+emit_extra() {
+    if [ -n "$extra" ]; then
+        printf '%s\n' "$extra"
+    fi
+}
+
 if $list; then
     lines
+    emit_extra
 else
-    lines | sha256sum | cut -d' ' -f1
+    { lines; emit_extra; } | sha256sum | cut -d' ' -f1
 fi

@@ -10,20 +10,29 @@ set -uo pipefail
 current="${1:?usage: package-diff.sh <fingerprint-files.txt>}"
 repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 
-run_id="$(gh run list --repo "$repo" --workflow build.yml --branch main --status success \
-    -L 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null)"
-if [ -z "$run_id" ]; then
+run_ids="$(gh run list --repo "$repo" --workflow build.yml --branch main --status success \
+    -L 5 --json databaseId --jq '.[].databaseId' 2>/dev/null)"
+if [ -z "$run_ids" ]; then
     echo "No earlier successful main build to compare with."
     exit 0
 fi
 
-sha="$(gh run view "$run_id" --repo "$repo" --json headSha --jq .headSha 2>/dev/null)"
 dir="$(mktemp -d)"
 trap 'rm -rf "$dir"' EXIT
 
-# Artefacts are named with the short commit hash, as in the build workflow.
-if ! gh run download "$run_id" --repo "$repo" -n "fingerprint-files-${sha:0:7}" -D "$dir" >/dev/null 2>&1; then
-    echo "The earlier main build has no file list (it may have expired); nothing to compare."
+# Walk back over the last five successful main builds: the newest one's 14-day artifact may
+# be missing (upload hiccup, retention edge), and the comparison is worth one run further back.
+sha=""
+for run_id in $run_ids; do
+    sha="$(gh run view "$run_id" --repo "$repo" --json headSha --jq .headSha 2>/dev/null)"
+    if gh run download "$run_id" --repo "$repo" -n "fingerprint-files-${sha:0:7}" -D "$dir" >/dev/null 2>&1; then
+        break
+    fi
+    sha=""
+done
+
+if [ -z "$sha" ]; then
+    echo "None of the last 5 main builds has a file list (they may have expired); nothing to compare."
     exit 0
 fi
 
