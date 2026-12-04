@@ -1,0 +1,90 @@
+name: Keepalive and housekeeping
+
+# GitHub disables scheduled workflows after 60 days without repository activity, and the
+# daily build is the only patch channel. GitHub does not document what counts as activity
+# or whether re-enabling a workflow resets the timer, so this weekly job does both: it
+# re-enables the build workflow (unproven) and, when main has been idle for keepalive_idle_days,
+# pushes an empty commit (commits are the activity every source agrees on). Pushes made with
+# GITHUB_TOKEN do not start another workflow run. vm-health's image-age alert is the backstop
+# if neither works. It also prunes stale GHCR version tags while it is awake.
+
+on:
+  schedule:
+    # Mondays 06:00 UTC — clear of the 17:00 UTC build and the 19:00 UTC apply window.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      idle_days:
+        description: "Push an empty commit if main has been idle this many days (floored at 30)"
+        type: string
+        default: "40"
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Re-enable the scheduled build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow enable build.yml --repo "$GITHUB_REPOSITORY"
+          echo "re-enabled build.yml"
+
+      - name: Prune stale GHCR version tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Delete package versions older than 28 days unless they carry :stable, keeping
+          # the five newest others as a margin (the seed and boot-test artifacts live at
+          # most 14 days). Failures are logged, not fatal: housekeeping must not block the
+          # keepalive.
+          cutoff=$(( $(date -u +%s) - 28*86400 ))
+          gh api --paginate "/user/packages/container/${GITHUB_REPOSITORY_OWNER,,}/oracle-os/versions" \
+            --jq '.[] | select((.metadata.container.tags // []) | index("stable") | not) | "\( .id ) \(.updated_at)"' \
+            | sort -k2 -r | awk 'NR > 5' | while read -r id updated; do
+              [ -n "$id" ] || continue
+              if [ "$(date -u -d "$updated" +%s)" -lt "$cutoff" ]; then
+                gh api -X DELETE "/user/packages/container/${GITHUB_REPOSITORY_OWNER,,}/oracle-os/versions/$id" \
+                  && echo "pruned version $id ($updated)" \
+                  || echo "could not prune version $id"
+              fi
+            done
+          echo "prune pass finished"
+
+      - name: Push an empty commit if the default branch has been idle
+        env:
+          IDLE_DAYS: ${{ inputs.idle_days || '40' }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$IDLE_DAYS" in ''|*[!0-9]*) echo "idle_days must be a number"; exit 1 ;; esac
+          # Floor the threshold: with 0, "idle >= threshold" is always true and a manual test
+          # commits on every run (an empty keepalive_idle_days=0 commit landed on main once).
+          if [ "$IDLE_DAYS" -lt 30 ]; then
+            echo "idle_days=$IDLE_DAYS is below the floor; using 30"
+            IDLE_DAYS=30
+          fi
+          last="$(git log -1 --format=%ct)"
+          idle=$(( ($(date -u +%s) - last) / 86400 ))
+          echo "last commit on $BRANCH is $idle day(s) old, threshold $IDLE_DAYS"
+          if [ "$idle" -lt "$IDLE_DAYS" ]; then
+            echo "main is fresh; no keepalive commit needed"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keepalive commit after $idle idle day(s)"
+          git push origin "HEAD:$BRANCH"
+          echo "pushed a keepalive commit"

@@ -31,17 +31,9 @@ on:
         type: boolean
         default: false
       skip_boot_test:
-        description: "Promote :stable without the QEMU boot test (emergency use only)"
+        description: "Promote :stable without the QEMU boot test (emergency use only, requires force)"
         type: boolean
         default: false
-      keepalive_only:
-        description: "Run only the keepalive job and skip the build (for testing it)"
-        type: boolean
-        default: false
-      keepalive_idle_days:
-        description: "Keepalive: push an empty commit if main has been idle this many days"
-        type: string
-        default: "40"
 
 permissions:
   contents: read
@@ -52,7 +44,6 @@ concurrency:
 
 jobs:
   build:
-    if: inputs.keepalive_only != true
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     permissions:
@@ -268,7 +259,9 @@ jobs:
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
         env:
           BOOT_TEST_LOG: ${{ runner.temp }}/boot-console.log
-        run: scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2"
+        # 50-minute budget: the 120-min job keeps a margin for build, smoke and promotion;
+        # the test shrinks later attempts or refuses rather than being killed mid-boot.
+        run: scripts/boot-test.sh "$RUNNER_TEMP/boot-test/qcow2/disk.qcow2" 900 3000
 
       - name: Upload the boot-test console log
         if: always() && steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
@@ -304,59 +297,3 @@ jobs:
           curl -fsS -H "Title: oracle-os published" \
             -d "New :stable image ($SHORT_SHA). The VM applies it Thursdays at 19:00 UTC." \
             "https://ntfy.sh/$NTFY_TOPIC" >/dev/null || echo "notification failed"
-
-  # GitHub disables scheduled workflows after 60 days without repository activity, and this
-  # daily build is the only patch channel. GitHub does not document what counts as activity or
-  # whether re-enabling a workflow resets the timer, so this does both: it re-enables the
-  # workflow weekly (unproven) and, when main has been idle for keepalive_idle_days, pushes an
-  # empty commit (commits are the activity every source agrees on). Pushes made with
-  # GITHUB_TOKEN do not start another workflow run. vm-health's image-age alert is the
-  # backstop if neither works. Run it by hand with the keepalive_only dispatch input.
-  keepalive:
-    if: github.event_name == 'schedule' || inputs.keepalive_only == true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: write
-    steps:
-      - name: Checkout the default branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-
-      - name: Re-enable the scheduled build once a week
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$(date -u +%u)" = 1 ]; then
-            gh workflow enable build.yml --repo "$GITHUB_REPOSITORY"
-            echo "re-enabled build.yml"
-          fi
-
-      - name: Push an empty commit if the default branch has been idle
-        env:
-          IDLE_DAYS: ${{ inputs.keepalive_idle_days || '40' }}
-          BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" != 1 ]; then
-            exit 0
-          fi
-          case "$IDLE_DAYS" in ''|*[!0-9]*) echo "keepalive_idle_days must be a number"; exit 1 ;; esac
-          # Floor the threshold: with 0, "idle >= threshold" is always true and a manual test
-          # commits on every run (an empty keepalive_idle_days=0 commit landed on main once).
-          if [ "$IDLE_DAYS" -lt 30 ]; then
-            echo "keepalive_idle_days=$IDLE_DAYS is below the floor; using 30"
-            IDLE_DAYS=30
-          fi
-          last="$(git log -1 --format=%ct)"
-          idle=$(( ($(date -u +%s) - last) / 86400 ))
-          echo "last commit on $BRANCH is $idle day(s) old, threshold $IDLE_DAYS"
-          if [ "$idle" -lt "$IDLE_DAYS" ]; then
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --allow-empty -m "chore: keepalive commit after $idle idle day(s)"
-          git push origin "HEAD:$BRANCH"
-          echo "pushed a keepalive commit"

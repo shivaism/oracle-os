@@ -18,12 +18,13 @@
 # and retried on a fresh boot (BOOT_TEST_ATTEMPTS, default 3). Every other failure, such as a
 # greenboot rollback, failed units or an sshd that does not answer, fails the test at once.
 #
-# Usage: scripts/boot-test.sh <disk.qcow2> [timeout-seconds-per-attempt]
+# Usage: scripts/boot-test.sh <disk.qcow2> [timeout-seconds-per-attempt] [total-budget-seconds]
 # BOOT_TEST_LOG, if set, receives a copy of the serial console log of the last attempt.
 set -euo pipefail
 
-disk="${1:?usage: boot-test.sh <disk.qcow2> [timeout-seconds-per-attempt]}"
+disk="${1:?usage: boot-test.sh <disk.qcow2> [timeout-seconds-per-attempt] [total-budget-seconds]}"
 timeout_s="${2:-900}"
+budget="${3:-0}"
 attempts="${BOOT_TEST_ATTEMPTS:-3}"
 port="${BOOT_TEST_PORT:-22222}"
 firmware="${BOOT_TEST_FIRMWARE:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}"
@@ -118,7 +119,22 @@ attempt() {
 }
 
 n=1
+start="$(date +%s)"
 while [ "$n" -le "$attempts" ]; do
+    # Stay inside the caller's job budget: shrink (then refuse) rather than let the runner
+    # kill the job mid-test, which only shows up as a red step with no console artifact.
+    if [ "$budget" -gt 0 ]; then
+        remaining=$(( budget - ($(date +%s) - start) ))
+        if [ "$remaining" -lt 120 ]; then
+            echo "FAIL: boot-test budget exhausted before attempt $n" >&2
+            show_console
+            exit 1
+        fi
+        if [ "$remaining" -lt "$timeout_s" ]; then
+            echo "shrinking attempt $n timeout to the remaining budget: ${remaining}s"
+            timeout_s=$remaining
+        fi
+    fi
     echo "== Boot attempt $n of $attempts =="
     rc=0
     attempt || rc=$?

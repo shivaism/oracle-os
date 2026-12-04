@@ -308,6 +308,9 @@ def main():
     else:
         db = sqlite3.connect(db_path)
         db.executescript(SCHEMA)
+        # WAL + normal sync: per-row commits stop paying an fsync each on full passes.
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('PRAGMA synchronous=NORMAL')
 
     ok = Mirror(a, b, db, args.dry_run).run()
     sys.exit(0 if ok else 1)
