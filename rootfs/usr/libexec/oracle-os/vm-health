@@ -65,12 +65,14 @@ for u in "${failed[@]:-}"; do
 done
 
 # 2. The state volume must be mounted, and no disk may be >=80% full.
+#    `/` is a read-only composefs image view (reports 0 bytes free by design), so check
+#    /var, which is the writable root filesystem, instead.
 if mountpoint -q /var/srv/state; then
     clear state-unmounted
 else
     notify state-unmounted "VM: /var/srv/state is not mounted" "/var/srv/state is not mounted" || true
 fi
-for m in / /boot /var/srv/state; do
+for m in /var /boot /var/srv/state; do
     [ "$m" = /var/srv/state ] && ! mountpoint -q /var/srv/state && continue
     pct="$(df --output=pcent "$m" 2>/dev/null | tail -n 1 | tr -dc '0-9')"
     key="disk-$(echo "$m" | tr '/' '_')"

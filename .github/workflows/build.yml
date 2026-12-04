@@ -218,11 +218,16 @@ jobs:
             echo "- Fingerprint: \`$FINGERPRINT\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Resolve the newest cosign release at least 7 days old
+        if: steps.decide.outputs.publish == 'true'
+        id: cosign-version
+        run: scripts/resolve-cosign-version.sh
+
       - name: Install cosign
         if: steps.decide.outputs.publish == 'true'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: 'v2.6.5'
+          cosign-release: ${{ steps.cosign-version.outputs.version }}
 
       # The candidate is pushed and signed under its version tag only. :stable moves after the
       # boot test below, so an image that builds but does not boot is never what the VM follows.

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Prints the newest stable sigstore/cosign release that is at least COSIGN_MIN_AGE_DAYS (default 7)
+# old. Newer releases must cool down first, so a bad upstream release is not adopted on the day it
+# ships. In GitHub Actions the result is written to $GITHUB_OUTPUT as `version=<tag>`; otherwise it
+# is printed to stdout.
+#
+# Draft and prerelease entries are skipped. Only tags of the form vX.Y.Z are accepted.
+#
+# Test overrides (see scripts/test-resolve-cosign-version.sh): COSIGN_RELEASES_URL replaces the
+# GitHub Releases API URL (file:// is fine), and COSIGN_NOW_EPOCH fixes the clock.
+set -euo pipefail
+
+releases_url="${COSIGN_RELEASES_URL:-https://api.github.com/repos/sigstore/cosign/releases?per_page=30}"
+min_age_days="${COSIGN_MIN_AGE_DAYS:-7}"
+now_epoch="${COSIGN_NOW_EPOCH:-$(date +%s)}"
+
+die() {
+    echo "resolve-cosign-version: $*" >&2
+    exit 1
+}
+
+json="$(curl --proto '=https,file' --proto-redir '=https,file' --retry 5 --retry-delay 10 -fsSL "$releases_url")" ||
+    die "could not fetch releases from $releases_url"
+
+cutoff=$(( now_epoch - min_age_days * 86400 ))
+tag="$(printf '%s' "$json" | jq -r --argjson cutoff "$cutoff" '
+    [ .[]
+      | select((.draft // false) | not)
+      | select((.prerelease // false) | not)
+      | select((.published_at // "") != "")
+      | select((.published_at | fromdateiso8601) <= $cutoff)
+      | .tag_name
+      | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) ]
+    | first // empty')" || die "could not parse the releases feed"
+
+[ -n "$tag" ] || die "no stable cosign release at least ${min_age_days}d old"
+
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    echo "version=$tag" >> "$GITHUB_OUTPUT"
+else
+    echo "$tag"
+fi

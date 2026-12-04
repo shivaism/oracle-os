@@ -143,7 +143,7 @@ The first pass runs a full sync (correct on a fresh install, where Mirror Accoun
 
 ### Alerts
 
-- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/`, `/boot`, `/var/srv/state`), `crowdsec` + `crowdsec-firewall-bouncer`, enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
+- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `crowdsec` + `crowdsec-firewall-bouncer`, enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
 - **CrowdSec & `homelab-digest` security summary:** `crowdsec` reads `sshd.service` from `journalctl`, enforces bans via `crowdsec-firewall-bouncer-nftables`, and `vm-health` writes `/run/vm-health/security.txt` for restricted SSH user `homelab-status`.
 
 <details>

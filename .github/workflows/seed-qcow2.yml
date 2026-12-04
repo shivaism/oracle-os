@@ -22,10 +22,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      - name: Resolve the newest cosign release at least 7 days old
+        id: cosign-version
+        run: scripts/resolve-cosign-version.sh
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: 'v2.6.5'
+          cosign-release: ${{ steps.cosign-version.outputs.version }}
 
       - name: Verify the published image signature and pin its digest
         env:
