@@ -1,0 +1,18 @@
+[Unit]
+Description=Stage the VM's nightly backup (allow-listed, manifest-verified)
+RequiresMountsFor=/var/srv/state
+ConditionPathIsMountPoint=/var/srv/state
+After=oracle-state-dirs.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/oracle-os/vm-backup-stage
+# runuser drops privileges to each database owner, so NoNewPrivileges must stay off;
+# everything else keeps the standard hardening.
+ProtectSystem=strict
+ReadWritePaths=/var/srv/state /run
+ProtectHome=yes
+PrivateTmp=yes
+UMask=077
+Nice=10
+IOSchedulingClass=idle

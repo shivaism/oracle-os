@@ -98,6 +98,7 @@ RUN set -eux; \
         crowdsec-firewall-bouncer.service \
         vm-health.service \
         vm-health.timer \
+        vm-backup-stage.timer \
         restic-copy.timer \
         drive-mirror.timer \
         contacts-mirror.timer \

@@ -1,0 +1,12 @@
+[Unit]
+Description=Stage the VM backup nightly at 16:05 UTC
+
+[Timer]
+# 16:05 UTC (01:05 KST): clear of the mirrors (03:00-06:00 UTC) and of the homelab pull
+# that follows ~30 minutes later (01:35 KST).
+OnCalendar=*-*-* 16:05:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

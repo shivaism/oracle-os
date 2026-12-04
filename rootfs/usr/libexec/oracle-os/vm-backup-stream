@@ -1,0 +1,16 @@
+#!/bin/bash
+# Forced command for the homelab-backup SSH user: stream the current backup stage to
+# stdout as a tar.gz. Runs unsudoed as homelab-backup, which owns the stage, and holds
+# the stage lock shared so a swap cannot happen mid-stream. Stage it like:
+#   restrict,command="/usr/libexec/oracle-os/vm-backup-stream" ssh-ed25519 AAAA...
+set -euo pipefail
+
+live="${ORACLE_STATE_ROOT:-/var/srv/state}/backup-stage"
+lock="${BACKUP_LOCK_FILE:-/run/vm-backup.lock}"
+
+[ -d "$live" ] || { echo "no backup stage present" >&2; exit 1; }
+
+exec 9>"$lock"
+flock -s 9
+
+exec tar -C "$live" -czf - .

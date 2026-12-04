@@ -159,6 +159,7 @@ All timer schedules are in UTC (`KST` = `UTC+9`):
 | Daily `04:00` `[13:00]` | `drive-mirror.timer` | One-way Drive mirror (`Main Account` -> `Mirror Account`) |
 | Daily `05:00` `[14:00]` | `contacts-mirror.timer` | One-way Contacts mirror (`Main Account` -> `Mirror Account`) |
 | Daily `06:00` `[15:00]` | `gmail-mirror.timer` | One-way Gmail mirror (`Main Account` -> `Mirror Account`) |
+| Daily `16:05` `[01:05]` | `vm-backup-stage.timer` | Stages the allow-listed backup (databases dumped per-owner, manifest-verified); the homelab pulls it over `wg-home` |
 | Thu `19:00` `[04:00 Fri]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended`; reboots only when `:stable` changed (manual `oracle-upgrade` for urgent CVEs) |
 
 ---

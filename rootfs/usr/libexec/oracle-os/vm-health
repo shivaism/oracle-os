@@ -91,7 +91,7 @@ for svc in crowdsec crowdsec-firewall-bouncer; do
 done
 
 # 4. The daily jobs. Installed timers must be enabled and have fired within 26 hours.
-for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror.timer; do
+for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror.timer vm-backup-stage.timer; do
     enabled="$(systemctl is-enabled "$t" 2>/dev/null || true)"
     if [ -z "$enabled" ] || [ "$enabled" = "not-found" ]; then
         continue
@@ -198,7 +198,7 @@ write_security_summary() {
             line = $0
             sub(/^.*Accepted publickey for /, "", line)
             u = line; sub(/ from .*$/, "", u)
-            if (u == "homelab-status") next
+            if (u == "homelab-status" || u == "homelab-backup") next
             sub(/^[^ ]+ from /, "", line)
             ip = line; sub(/ port .*$/, "", ip)
             n++

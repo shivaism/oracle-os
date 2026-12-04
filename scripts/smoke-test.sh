@@ -145,6 +145,23 @@ check_crowdsec_init() {
 }
 check "crowdsec first-boot init" check_crowdsec_init
 
+check_backup_stage() {
+    test -x /usr/libexec/oracle-os/vm-backup-stage
+    bash -n /usr/libexec/oracle-os/vm-backup-stage
+    test -x /usr/libexec/oracle-os/vm-backup-stream
+    bash -n /usr/libexec/oracle-os/vm-backup-stream
+    test -f /etc/systemd/system/vm-backup-stage.service
+    test -f /etc/systemd/system/vm-backup-stage.timer
+    grep -q '^u homelab-backup 916 ' /usr/lib/sysusers.d/oracle-os.conf
+    grep -q 'homelab-backup' /etc/ssh/sshd_config.d/10-oracle.conf
+    for conf in wireguard gmail-mirror contacts-mirror vm-health; do
+        test -f "/etc/vm-backup.d/$conf.conf"
+        grep -qE '^(db|dir)=' "/etc/vm-backup.d/$conf.conf"
+    done
+    test -f /etc/crowdsec/parsers/s02-enrich/oracle-private.yaml
+}
+check "backup staging" check_backup_stage
+
 # Failed-digest bookkeeping works against the image's own jq and coreutils.
 check_failed_digests() {
     export ORACLE_HEALTH_STATE=/tmp/smoke_health

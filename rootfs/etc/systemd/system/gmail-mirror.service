@@ -2,6 +2,9 @@
 Description=Mirror Gmail account A into account B, one way
 RequiresMountsFor=/var/srv/state
 ConditionPathIsMountPoint=/var/srv/state
+# Fail closed on an unrestored state volume: an empty database would make the mirror
+# treat the account as fully changed and re-sync everything.
+ConditionPathExists=/var/srv/state/gmail-mirror/state.sqlite3
 After=oracle-state-dirs.service
 
 [Service]

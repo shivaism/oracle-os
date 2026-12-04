@@ -1,0 +1,139 @@
+#!/bin/bash
+# Nightly staged backup for the Oracle VM. Reads the allow-list in /etc/vm-backup.d/,
+# dumps each allow-listed SQLite database with the online backup API as the database
+# owner, copies the allow-listed file trees plus /etc/*/*.cred, and swaps the finished
+# stage into place atomically. The homelab server pulls /var/srv/state/backup-stage
+# over wg-home with a forced command (vm-backup-stream) that holds the lock shared;
+# staging holds it exclusive, so a pull never observes a half-built stage.
+#
+# The stage is fail-closed: a credential.secret file, a -wal/-shm sidecar, an irregular
+# file, or an over-size stage aborts the run before anything is swapped into place.
+set -euo pipefail
+
+lock="${BACKUP_LOCK_FILE:-/run/vm-backup.lock}"
+stage_root="${ORACLE_STATE_ROOT:-/var/srv/state}"
+live="$stage_root/backup-stage"
+list_dir="${BACKUP_LIST_DIR:-/etc/vm-backup.d}"
+max_mb="${BACKUP_STAGE_MAX_MB:-2048}"
+secret="${BACKUP_SECRET_FILE:-/var/lib/systemd/credential.secret}"
+etc_dir="${BACKUP_ETC_DIR:-/etc}"
+stage_user="${BACKUP_STAGE_USER:-homelab-backup}"
+
+usage_fail() { echo "FAIL: $*" >&2; exit 1; }
+
+[ -d "$stage_root" ] || usage_fail "state volume not mounted"
+[ -d "$list_dir" ] || usage_fail "no allow-list directory at $list_dir"
+
+# Exclusive for the whole staging run; the stream takes the same lock shared.
+exec 9>"$lock"
+flock -x 9
+
+# Build into a fresh generation directory; the live path is a symlink flipped onto it
+# with a single atomic rename once everything has verified.
+gen="$stage_root/backup-stage.gen.$$"
+newlink="$stage_root/.backup-stage.new.$$"
+cleanup() { rm -rf "$gen" "$newlink"; }
+trap cleanup EXIT
+install -d -m 0700 "$gen"
+
+shopt -s nullglob
+confs=("$list_dir"/*.conf)
+shopt -u nullglob
+[ ${#confs[@]} -gt 0 ] || usage_fail "no allow-list entries in $list_dir"
+
+dump_db() {
+    # $1 app, $2 db path, $3 owner. Drop privileges to the database owner so any -wal
+    # or -shm files created during the backup are owned by the service, never by root;
+    # raise the busy timeout well past the mirror writers'; verify the copy.
+    install -d -m 0700 -o "$3" "$gen/dumps/$1"
+    runuser -u "$3" -- python3 - "$2" "$gen/dumps/$1/state.sqlite3" <<'PY'
+import sqlite3, sys
+src, dst = sys.argv[1], sys.argv[2]
+s = sqlite3.connect(src, timeout=30)
+s.execute("PRAGMA busy_timeout = 30000")
+d = sqlite3.connect(dst)
+s.backup(d)
+result = d.execute("PRAGMA integrity_check").fetchone()[0]
+if result != "ok":
+    raise SystemExit("integrity_check failed: " + result)
+PY
+    chown "$stage_user" "$gen/dumps/$1/state.sqlite3"
+    chmod 0600 "$gen/dumps/$1/state.sqlite3"
+}
+
+copy_dir() {
+    # $1 app, $2 source directory.
+    mkdir -p "$gen/files/$1"
+    cp -a "$2/." "$gen/files/$1/"
+}
+
+for conf in "${confs[@]}"; do
+    app="$(basename "$conf" .conf)"
+    db=""
+    owner=""
+    dir=""
+    # The allow-list files ship in the image, root-owned and read-only.
+    # shellcheck source=/dev/null
+    . "$conf"
+    if [ -n "$db" ]; then
+        [ -n "$owner" ] || usage_fail "$app: db= requires owner="
+        [ -f "$db" ] || usage_fail "$app: database $db is missing"
+        dump_db "$app" "$db" "$owner"
+    fi
+    if [ -n "$dir" ]; then
+        [ -d "$dir" ] || usage_fail "$app: directory $dir is missing"
+        copy_dir "$app" "$dir"
+    fi
+    [ -n "$db" ] || [ -n "$dir" ] || usage_fail "$app: neither db= nor dir= set"
+done
+
+# /etc ciphertext and settings, paths preserved under etc/.
+for f in "$etc_dir"/*/*.cred; do
+    [ -e "$f" ] || continue
+    rel="${f#"$etc_dir"/}"
+    mkdir -p "$gen/etc/$(dirname "$rel")"
+    install -m 0600 "$f" "$gen/etc/$rel"
+done
+
+# Fail-closed assertions before anything is swapped into place.
+irregular="$(find "$gen" ! -type d ! -type f -print -quit)"
+[ -z "$irregular" ] || usage_fail "irregular file staged: $irregular"
+forbidden="$(find "$gen" \( -name 'credential.secret' -o -name '*-wal' -o -name '*-shm' \) -print -quit)"
+[ -z "$forbidden" ] || usage_fail "forbidden file staged: $forbidden"
+
+mb="$(du -sm "$gen" | cut -f1)"
+if [ "$mb" -gt "$max_mb" ]; then
+    usage_fail "stage is ${mb} MiB (cap $max_mb); investigate before raising BACKUP_STAGE_MAX_MB"
+fi
+
+# Normalise ownership and modes: the stream reads this as homelab-backup, unsudoed.
+chown -R "$stage_user" "$gen"
+find "$gen" -type d -exec chmod 0700 {} +
+find "$gen" -type f -exec chmod 0600 {} +
+
+ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+{
+    printf 'stage %s\n' "$ts"
+    if [ -f "$secret" ]; then
+        printf 'credential-fingerprint %s\n' "$(sha256sum "$secret" | cut -d' ' -f1)"
+    fi
+    (cd "$gen" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+} > "$gen/STAGE_MANIFEST"
+chown "$stage_user" "$gen/STAGE_MANIFEST"
+chmod 0600 "$gen/STAGE_MANIFEST"
+
+# Atomic swap: the live path is always a symlink, so one rename flips readers onto the
+# new generation; a tar already reading through the old link keeps a consistent view.
+if [ -L "$live" ]; then
+    old="$(readlink "$live")"
+    ln -s "$gen" "$newlink"
+    mv -T "$newlink" "$live"
+    rm -rf "$old"
+elif [ -e "$live" ]; then
+    usage_fail "$live exists but is not a symlink; inspect it by hand"
+else
+    ln -s "$gen" "$live"
+fi
+trap - EXIT
+
+echo "staged: ${mb} MiB, manifest $ts"

@@ -1,0 +1,12 @@
+# Private and tunnel addresses must never be banned on this VM: the homelab's backup
+# pull and the homelab-digest probe arrive over the WireGuard tunnels, and a transient
+# auth failure there would take out the shared wg-home path. Public SSH scanners are
+# still acquired and banned normally.
+name: oracle-private-whitelist
+whitelist:
+  reason: "oracle vm tunnel and private traffic"
+  cidr:
+    - "10.0.0.0/8"
+  ip:
+    - "127.0.0.0/8"
+    - "::1/128"
