@@ -71,6 +71,16 @@ jobs:
       - name: VM health check tests
         run: scripts/test-vm-health.sh
 
+      - name: VM backup stage tests
+        # Checks the allow-list staging, per-owner dumps, fail-closed assertions and the
+        # atomic symlink swap in vm-backup-stage.
+        run: scripts/test-backup-stage.sh
+
+      - name: VM backup stream tests
+        # Checks that vm-backup-stream tars the stage for the forced command, holds the
+        # lock shared, and fails cleanly when there is nothing to stream.
+        run: scripts/test-backup-stream.sh
+
       - name: Greenboot hook, signature-enforcement, and state rollback tests
         run: |
           scripts/test-greenboot.sh
