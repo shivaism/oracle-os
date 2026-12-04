@@ -107,6 +107,17 @@ Each mirror (`drive-mirror`, `contacts-mirror`, `gmail-mirror`) runs under its o
 - **Contacts (`contacts-mirror.timer`, `05:00 UTC`):** Syncs Main Account contacts and groups into Mirror Account.
 - **Gmail (`gmail-mirror.timer`, `06:00 UTC`):** Replays Main Account Gmail history into Mirror Account (`gmail.modify` moves deletions to Trash; sweep aborts if >1,000 messages disappear at once).
 
+**First run and recovery.** The contacts and gmail units skip cleanly while `/var/srv/state/<job>/state.sqlite3` is absent — deliberately, because running against an empty database would replay the whole account into B and duplicate what a surviving Mirror Account already holds. The database is created by the mirror's first real run, so bootstrap a fresh install by creating it as the service user and starting the unit once:
+
+```bash
+sudo -u contacts-mirror touch /var/srv/state/contacts-mirror/state.sqlite3
+sudo systemctl start contacts-mirror.service
+sudo -u gmail-mirror touch /var/srv/state/gmail-mirror/state.sqlite3
+sudo systemctl start gmail-mirror.service
+```
+
+The first pass runs a full sync (correct on a fresh install, where Mirror Account is empty) — check the journal for the pass summary, and the timer takes over from there. `--dry-run` opens the existing database read-only, so it only works once that file exists. After a volume loss, do **not** create an empty database: restore `state.sqlite3` from the nightly VM backup (`vm-backup.d/` stages both databases), then start the unit.
+
 <details>
 <summary>One-time setup: generating and encrypting credentials</summary>
 
