@@ -61,10 +61,9 @@ cat > "$work/state/routes" <<'EOF'
 203.0.113.1 53 udp 192.0.2.10
 EOF
 
-PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" \
+PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \
     ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 ORACLE_WG_NO_SYSTEMCTL=1 \
     bash "$script"
-
 grep -q 'udp dport 47123 accept' "$NFT_OUT" || fail "missing CLIENT_PORT accept rule"
 grep -q 'udp dport 47124 accept' "$NFT_OUT" || fail "missing TUNNEL_PORT accept rule"
 grep -q 'iifname "wg-clients" oifname "wg-home" ip daddr 203.0.113.10 tcp dport 443 accept' "$NFT_OUT" \
@@ -80,7 +79,7 @@ grep -q 'log prefix "\[VPS BLOCK\] "' "$NFT_OUT" || fail "missing [VPS BLOCK] lo
 
 # 2. Fallback to default-route NIC when configured EGRESS_IFACE is absent.
 : > "$LOGGER_OUT"
-PATH="$work/bin:$PATH" LIVE_NIC=none DEFAULT_NIC=enp0s3 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" \
+PATH="$work/bin:$PATH" LIVE_NIC=none DEFAULT_NIC=enp0s3 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \
     ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 ORACLE_WG_NO_SYSTEMCTL=1 \
     bash "$script"
 grep -q 'oifname "enp0s3" masquerade' "$NFT_OUT" || fail "did not fall back to default route NIC"
@@ -88,7 +87,7 @@ grep -q 'using default route interface enp0s3' "$LOGGER_OUT" || fail "did not lo
 
 # 3. Malformed route line fails before touching rules.
 printf 'not-an-ip 443 tcp\n' > "$work/state/routes"
-if PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" \
+if PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \
     ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 ORACLE_WG_NO_SYSTEMCTL=1 \
     bash "$script" 2>/dev/null; then
     fail "invalid route destination was accepted"
@@ -98,14 +97,18 @@ fi
 cat > "$work/bin/systemctl" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_OUT"
+case "$*" in is-failed*) exit 1 ;; esac   # is-failed exits 0 only when the unit IS failed
+exit 0
 EOF
 chmod +x "$work/bin/systemctl"
 export SYSTEMCTL_OUT="$work/systemctl.out"
 printf '203.0.113.10 443 tcp\n' > "$work/state/routes"
-PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" \
+PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \
     ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 \
     bash "$script"
 grep -q '^enable wg-quick@wg-clients wg-quick@wg-home$' "$SYSTEMCTL_OUT" || fail "missing systemctl enable"
 grep -q '^start --no-block wg-quick@wg-clients wg-quick@wg-home$' "$SYSTEMCTL_OUT" || fail "missing systemctl start --no-block"
+grep -q '^is-failed -q wg-quick@wg-clients.service$' "$SYSTEMCTL_OUT" || fail "missing the post-start is-failed check"
+[ -f "$work/ok" ] || fail "successful run did not write the vps-wireguard sentinel"
 
 echo "PASS: vps-wireguard nftables generation and validation"

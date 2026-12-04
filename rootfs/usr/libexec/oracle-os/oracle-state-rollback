@@ -25,6 +25,12 @@ if [ "$apply" = 1 ]; then
     systemctl stop vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service \
         restic-copy.timer restic-copy.service contacts-mirror.timer contacts-mirror.service \
         gmail-mirror.timer gmail-mirror.service || true
+    # Fail before touching anything if the volume is not what the plan expects: a missing
+    # directory may mean the wrong volume is attached, and this path is about to detach it.
+    for entry in $plan; do
+        dir="$state/${entry%%:*}"
+        [ -d "$dir" ] || { echo "refusing to roll back: $dir is absent" >&2; exit 1; }
+    done
 fi
 
 for entry in $plan; do

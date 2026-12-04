@@ -16,9 +16,12 @@ heartbeat_file="$conf/heartbeat-url"
 mkdir -p "$state"
 now="$(date +%s)"
 
-# notify <key> <title> <message>: alert once a day for each problem. Clears itself when fixed.
+# notify <key> <title> <message>: alert at most once a day per problem. The last-sent
+# timestamp survives a recovery, so a problem that flaps (fails, recovers, fails again)
+# still waits out the 24-hour window; the .open marker tracks whether it is currently active.
 notify() {
     local key="$1" title="$2" msg="$3" last=0
+    : > "$state/$key.open" 2>/dev/null || true
     [ -r "$state/$key" ] && last="$(cat "$state/$key")"
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     [ $((now - last)) -lt 86400 ] && return 0
@@ -40,8 +43,9 @@ notify() {
     return 1
 }
 
-# clear <key>: forget a problem that's gone, so it alerts again if it comes back.
-clear() { rm -f "$state/$1"; }
+# clear <key>: mark the problem resolved. The last-sent timestamp is kept on purpose, so a
+# quick re-occurrence cannot bypass the once-a-day throttle.
+clear() { rm -f "$state/$1.open"; }
 
 # 1. Failed systemd units, tracked one by one so an earlier failure can't hide a new one.
 failed=()
@@ -112,6 +116,15 @@ for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror
     fi
 done
 
+# A leftover CI kernel argument silently bypasses the metadata check and signature
+# enforcement; it must never reach production.
+if grep -qw 'oracle.boot_test=1' /proc/cmdline 2>/dev/null; then
+    notify "boot-test-karg" "VM: oracle.boot_test=1 is on the kernel command line" \
+        "The CI boot-test karg is present in production; the network check and signature enforcement are bypassed." || true
+else
+    clear "boot-test-karg"
+fi
+
 # 5. Bootc / greenboot status (rollback marker, expected upgrade, stuck staged update, stale build).
 booted=""
 if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
@@ -143,14 +156,19 @@ if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
 
     staged="$(staged_digest)"
     if [ -n "$staged" ]; then
-        [ -f "$state/staged-since" ] || echo "$now" > "$state/staged-since"
+        # Reset the clock when the staged digest changes: a new staged update must not
+        # inherit the "unapplied" age of a stale one.
+        if [ "$(cat "$state/staged-digest" 2>/dev/null)" != "$staged" ]; then
+            echo "$staged" > "$state/staged-digest"
+            echo "$now" > "$state/staged-since"
+        fi
         staged_since="$(cat "$state/staged-since" 2>/dev/null || echo "$now")"
         if [ $((now - staged_since)) -gt 93600 ]; then
             notify "bootc-staged" "VM: staged bootc update unapplied for >26h" \
                 "Staged digest $staged has not been booted" || true
         fi
     else
-        rm -f "$state/staged-since"
+        rm -f "$state/staged-since" "$state/staged-digest"
         clear "bootc-staged"
     fi
 
@@ -217,6 +235,8 @@ write_security_summary() {
         }
         END { close(o); print (n ? "✅ active VPN peers: " n " (" peers ")" : "✅ active VPN peers: 0") }' \
         "$wg_conf" "$wg_hs" -)" && mv -f "$state/wg-handshakes.tmp" "$state/wg-handshakes"
+    elif [ -r /etc/wireguard/wg-clients.conf ]; then
+        wg_line="⚠️ oracle wg-clients is not up"
     fi
 
     block_line="$({ journalctl -k --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
@@ -247,7 +267,10 @@ write_security_summary
 # Heartbeat, on every run, whether or not anything is wrong.
 if [ -r "$heartbeat_file" ]; then
     hb_url="$(tr -d '[:space:]' < "$heartbeat_file")"
-    if [ -n "$hb_url" ]; then
+    if [ -n "$hb_url" ] && ! printf '%s' "$hb_url" | grep -qE '^[A-Za-z0-9:/?=&.%+~-]+$'; then
+        # The URL lands in a root-owned curl config; refuse anything with shell metacharacters.
+        logger -t vm-health -p user.warning -- "heartbeat-url has unexpected characters; not pinging it"
+    elif [ -n "$hb_url" ]; then
         curl -fsS -m 20 --retry 3 -K <(printf 'url = "%s"\n' "$hb_url") >/dev/null \
             || logger -t vm-health -p user.warning -- "heartbeat ping failed"
     fi

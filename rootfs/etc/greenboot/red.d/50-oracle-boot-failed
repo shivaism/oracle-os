@@ -14,5 +14,8 @@ record_failed_digest "$digest"
 
 printf 'A boot failed its greenboot checks at %s (image %s). Greenboot retries, then rolls back if needed. oracle-upgrade will not stage this image again until :stable moves.\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${digest:-unknown}" >> "$state/greenboot-failed"
+# Cap the file: a long run of failing boots must not grow an ever-larger alert email.
+tail -n 20 "$state/greenboot-failed" > "$state/greenboot-failed.tmp" \
+    && mv "$state/greenboot-failed.tmp" "$state/greenboot-failed"
 sync "$state/greenboot-failed" 2>/dev/null || true
 exit 0

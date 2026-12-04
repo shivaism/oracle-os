@@ -7,10 +7,15 @@ state="${ORACLE_STATE_ROOT:-/var/srv/state}"
 mountpoint -q "$state" || exit 0
 
 install -d -m 0700 -o root -g root "$state/wireguard"
+# install -d does not touch an existing directory's mode or owner; enforce both so a
+# rollback round-trip cannot leave the directory with Ubuntu-era ownership.
+chmod 0700 "$state/wireguard"
+chown root:root "$state/wireguard"
 
 ensure_owned_dir() {
     local dir="$1" mode="$2" owner="$3"
     install -d -m "$mode" -o "$owner" -g "$owner" "$dir"
+    chmod "$mode" "$dir"
     if [ -n "$(find "$dir" \( ! -user "$owner" -o ! -group "$owner" \) -print -quit 2>/dev/null || true)" ]; then
         chown -R "$owner:$owner" "$dir"
     fi

@@ -96,6 +96,7 @@ RUN set -eux; \
         oracle-crowdsec-init.service \
         crowdsec.service \
         crowdsec-firewall-bouncer.service \
+        vm-health.service \
         vm-health.timer \
         restic-copy.timer \
         drive-mirror.timer \

@@ -128,7 +128,8 @@ deployment_index() {
 }
 pending="$(deployment_index pending)"
 if [ -z "$pending" ]; then
-    say "No pending deployment found. Not rebooting."
+    say "No pending deployment found. Not rebooting. ostree admin status follows:"
+    ostree admin status || true
     exit 1
 fi
 if [ "$pending" != "0" ]; then
@@ -142,8 +143,6 @@ fi
 say "The new deployment is the default (index 0)."
 
 mkdir -p "$STATE"
-printf '%s\n' "$want" > "$STATE/upgrade-expect"
-say "Recorded the expected digest for the boot-time check."
 if [ -t 0 ] && [ "$unattended" = 0 ]; then
     say "Rebooting in 10 seconds. Press Enter to reboot now, or Ctrl-C to cancel."
     for i in $(seq 10 -1 1); do
@@ -158,5 +157,9 @@ else
     sleep 10
 fi
 say "Rebooting now. Your SSH session will drop, and the VM should be back in a few minutes."
+# Written only now: a Ctrl-C during the countdown must not leave an expectation that no
+# reboot will fulfil (the next hourly vm-health would alert "upgrade did not apply").
+printf '%s\n' "$want" > "$STATE/upgrade-expect"
+say "Recorded the expected digest for the boot-time check."
 rebooting=1
 systemctl reboot

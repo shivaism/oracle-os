@@ -5,7 +5,6 @@ set -euo pipefail
 
 state="${ORACLE_STATE_DIR:-/var/srv/state/wireguard}"
 wg_etc="${ORACLE_WG_ETC:-/etc/wireguard}"
-sysctl_conf="${ORACLE_SYSCTL_CONF:-/etc/sysctl.d/90-wireguard.conf}"
 env_file="$state/network.env"
 
 if [ -z "${ORACLE_WG_SKIP_MOUNTPOINT:-}" ]; then
@@ -33,9 +32,9 @@ umask 077
 install -d -m 0700 "$state" "$wg_etc"
 
 if [ -z "${ORACLE_WG_NO_SYSCTL:-}" ]; then
-    mkdir -p "$(dirname "$sysctl_conf")"
-    printf 'net.ipv4.ip_forward = 1\n' > "$sysctl_conf"
-    sysctl -q -p "$sysctl_conf"
+    # The image ships /usr/lib/sysctl.d/90-wireguard.conf, applied early at boot; apply it
+    # here too so a manual run is always correct without leaving a shadowing copy in /etc.
+    sysctl -q -w net.ipv4.ip_forward=1
 fi
 
 # Generate keys and interface configs once so existing peers and identities survive rebuilds.
@@ -74,6 +73,12 @@ if [ -n "${EGRESS_IFACE:-}" ]; then
         echo "invalid resolved egress interface: $egress" >&2
         exit 1
     fi
+fi
+if [ -z "$egress" ] && [ -n "${CLIENT_SUBNET:-}" ]; then
+    # NAT is configured but there is nothing to masquerade out of: fail loudly rather than
+    # render a table that silently drops every wg-clients packet leaving the tunnel.
+    echo "no egress interface resolved but CLIENT_SUBNET is set; NAT cannot be rendered" >&2
+    exit 1
 fi
 
 # Render table inet vps atomically from network.env and routes.
@@ -136,8 +141,22 @@ trap 'rm -f "$tmp_nft"' EXIT
 nft -c -f "$tmp_nft"
 nft -f "$tmp_nft"
 
+# The wg-quick drop-in requires this sentinel: the tunnels only come up when the firewall
+# around them rendered successfully. /run is tmpfs, so it is per-boot by construction.
+ok_file="${ORACLE_WG_OK_FILE:-/run/vps-wireguard.ok}"
+: > "$ok_file"
+
 if [ -z "${ORACLE_WG_NO_SYSTEMCTL:-}" ]; then
     # --no-block avoids deadlocking when run inside vps-wireguard.service (wg-quick@* is After=vps-wireguard).
     systemctl enable wg-quick@wg-clients wg-quick@wg-home
     systemctl start --no-block wg-quick@wg-clients wg-quick@wg-home
+    # --no-block cannot report failure; wait briefly and fail if either unit landed failed.
+    for _ in $(seq 1 5); do
+        if systemctl is-failed -q wg-quick@wg-clients.service || systemctl is-failed -q wg-quick@wg-home.service; then
+            echo "a wg-quick unit failed after starting" >&2
+            rm -f "$ok_file"
+            exit 1
+        fi
+        sleep 1
+    done
 fi

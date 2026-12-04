@@ -13,8 +13,7 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 mkdir -p "$work/bin" "$work/state/restic-copy" "$work/state/restic-copy-deleted" \
-    "$work/state/contacts-mirror" "$work/state/wireguard"
-# gmail-mirror is deliberately absent.
+    "$work/state/contacts-mirror" "$work/state/gmail-mirror" "$work/state/wireguard"
 
 cat > "$work/bin/chown" <<'STUB'
 #!/bin/bash
@@ -37,21 +36,31 @@ run || fail "dry run failed"
 [ ! -s "$CALLS" ] || fail "dry run called: $(cat "$CALLS")"
 grep -q "would chown -R 995:988 $work/state/restic-copy$" "$work/out" || fail "dry run did not describe restic-copy"
 
-# 2. Apply.
+# 2. Apply: every planned directory must exist and be chowned back.
 run --apply || fail "apply failed"
 for expect in \
     "chown -R 995:988 $work/state/restic-copy" \
     "chown -R 995:988 $work/state/restic-copy-deleted" \
-    "chown -R 994:985 $work/state/contacts-mirror"; do
+    "chown -R 994:985 $work/state/contacts-mirror" \
+    "chown -R 993:984 $work/state/gmail-mirror"; do
     grep -qxF "$expect" "$CALLS" || fail "missing: $expect"
 done
-grep -q '^chown .*gmail-mirror' "$CALLS" && fail "touched an absent directory"
 grep -q '^chown .*wireguard' "$CALLS" && fail "touched the wireguard directory"
 grep -q '^systemctl stop .*vps-wireguard.service' "$CALLS" || fail "did not stop WireGuard before changing owners"
 grep -q '^systemctl stop .*gmail-mirror.timer' "$CALLS" || fail "did not stop the mirror timers"
-grep -q 'skip .*gmail-mirror (absent)' "$work/out" || fail "absent directory not reported"
 
-# 3. Bad argument.
+# 3. Apply refuses when a planned directory is absent: that may be the wrong volume, and
+# the runbook detaches it right after this step.
+rm -rf "$work/state/gmail-mirror"
+: > "$CALLS"
+if PATH="$work/bin:$PATH" ORACLE_STATE_ROOT="$work/state" bash "$script" --apply \
+    > "$work/out" 2>&1; then
+    fail "apply accepted an absent planned directory"
+fi
+grep -q '^chown ' "$CALLS" && fail "changed owners despite the refusal"
+grep -q 'refusing to roll back' "$work/out" || fail "refusal not explained"
+
+# 4. Bad argument.
 if run --nope; then fail "an unknown argument was accepted"; fi
 
 echo "PASS: oracle-state-rollback dry run, apply, and unit stop"

@@ -1,7 +1,10 @@
 [Unit]
 Description=Configure WireGuard interfaces and nftables rules from /var/srv/state/wireguard
 After=nftables.service oracle-state-dirs.service
-Wants=nftables.service
+# network-online: if this runs before DHCP completes, the rendered table silently lacks
+# the forward and MASQUERADE rules, and as a RemainAfterExit oneshot it never re-runs.
+Wants=nftables.service network-online.target
+After=network-online.target
 RequiresMountsFor=/var/srv/state
 ConditionPathExists=/var/srv/state/wireguard/network.env
 Before=wg-quick@wg-clients.service wg-quick@wg-home.service
