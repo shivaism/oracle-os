@@ -245,15 +245,16 @@ jobs:
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # The candidate is already in the local Docker store: copy it into podman from
-          # there instead of round-tripping ~2 GB through GHCR.
+          # The candidate is already in the local Docker store: copy it into podman's from
+          # there instead of round-tripping ~2 GB through GHCR. The builder is then given
+          # the plain registry ref, which it resolves from the shared containers-storage
+          # (it cannot resolve docker-daemon: — the Docker socket is not mounted into it).
           src="docker-daemon:$IMAGE:$VERSION_TAG"
           if ! sudo podman pull --arch=arm64 "$src" 2>/dev/null; then
             echo "docker-daemon pull failed; falling back to GHCR"
             printf '%s\n' "$GHCR_TOKEN" | sudo podman login ghcr.io -u "${{ github.actor }}" --password-stdin
-            src="$IMAGE:$VERSION_TAG"
           fi
-          scripts/build-qcow2.sh "$src" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
+          scripts/build-qcow2.sh "$IMAGE:$VERSION_TAG" "$RUNNER_TEMP/boot-test" "oracle.boot_test=1 systemd.mask=systemd-hwdb-update.service"
 
       - name: Boot the candidate under QEMU
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
