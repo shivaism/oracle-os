@@ -1,6 +1,5 @@
 # Opens a PR when a pinned GitHub Action (commit SHA in a workflow) has a newer release.
-# The cooldown waits 7 days after a release before proposing it, matching the cosign and
-# actionlint resolvers. dependabot-automerge.yml merges these PRs once their checks pass.
+# No cooldown, matching homelab-os. dependabot-automerge.yml merges these PRs once their checks pass.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,8 +9,6 @@ updates:
       day: monday
       time: "06:00"
       timezone: Asia/Seoul
-    cooldown:
-      default-days: 7
     labels:
       - dependencies
     commit-message:
