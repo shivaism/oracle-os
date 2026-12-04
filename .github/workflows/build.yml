@@ -10,6 +10,8 @@ on:
       - "tools/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/seed-qcow2.yml"
+      - ".github/workflows/boot-test.yml"
+      - ".github/workflows/keepalive.yml"
   push:
     branches:
       - main
@@ -21,6 +23,8 @@ on:
       - "tools/**"
       - ".github/workflows/lint.yml"
       - ".github/workflows/seed-qcow2.yml"
+      - ".github/workflows/boot-test.yml"
+      - ".github/workflows/keepalive.yml"
   # Daily security-driven rebuild at 17:00 UTC (2h before the 19:00 UTC VM upgrade window).
   schedule:
     - cron: "0 17 * * *"
