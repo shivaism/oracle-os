@@ -220,6 +220,74 @@ class PassTest(unittest.TestCase):
         self.assertEqual(mirror.b_id_for('m1'), 'b-fallback')
 
 
+class LabelMirrorTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.db.executescript(gm.SCHEMA)
+        self.mirror = gm.Mirror(MagicMock(), MagicMock(), self.db, dry_run=False)
+
+    def _labels(self, a_labels, b_labels):
+        self.mirror.a.users().labels().list().execute.return_value = {'labels': a_labels}
+        self.mirror.b.users().labels().list().execute.return_value = {'labels': b_labels}
+
+    def test_rename_updates_the_b_label_in_place(self):
+        self.db.execute("INSERT INTO label_map VALUES ('L1', 'B1', 'Old')")
+        self._labels([{'id': 'L1', 'name': 'New', 'type': 'user'}],
+                     [{'id': 'B1', 'name': 'Old', 'type': 'user'}])
+        self.mirror.refresh_labels()
+        kwargs = self.mirror.b.users().labels().update.call_args.kwargs
+        self.assertEqual(kwargs['id'], 'B1')
+        self.assertEqual(kwargs['body']['name'], 'New')
+        self.assertEqual(self.mirror.user_labels, {'L1': 'B1'})
+        self.assertEqual(self.db.execute("SELECT a_name FROM label_map WHERE a_id = 'L1'").fetchone()[0], 'New')
+
+    def test_orphaned_labels_are_deleted(self):
+        self.db.execute("INSERT INTO label_map VALUES ('L1', 'B1', 'Gone')")
+        self._labels([],  # A has no user labels at all
+                     [{'id': 'B1', 'name': 'Gone', 'type': 'user'},
+                      {'id': 'B2', 'name': 'Untracked', 'type': 'user'}])
+        self.mirror.refresh_labels()
+        deleted = [c.kwargs['id'] for c in self.mirror.b.users().labels().delete.call_args_list]
+        self.assertEqual(deleted, ['B1', 'B2'])
+        self.assertEqual([r[0] for r in self.db.execute('SELECT a_id FROM label_map')], [])
+
+    def test_mass_label_deletion_refuses(self):
+        for i in range(gm.MAX_SWEEP_LABELS + 1):
+            self.db.execute("INSERT INTO label_map VALUES (?, ?, ?)", (f'L{i}', f'B{i}', f'Gone{i}'))
+        b_labels = [{'id': f'B{i}', 'name': f'Gone{i}', 'type': 'user'}
+                    for i in range(gm.MAX_SWEEP_LABELS + 1)]
+        self._labels([], b_labels)
+        with self.assertRaises(RuntimeError):
+            self.mirror.refresh_labels()
+        self.mirror.b.users().labels().delete.assert_not_called()
+
+
+class PendingAdoptionTest(unittest.TestCase):
+    def _adopt(self, b_messages):
+        db = sqlite3.connect(':memory:')
+        db.executescript(gm.SCHEMA)
+        a, b = MagicMock(), MagicMock()
+        a.users().messages().get.return_value.execute.return_value = {
+            'id': 'm1',
+            'payload': {'headers': [{'name': 'Message-ID', 'value': '<x@example.com>'}]},
+        }
+        b.users().messages().list.return_value.execute.return_value = b_messages
+        mirror = gm.Mirror(a, b, db, dry_run=False)
+        db.execute("INSERT INTO pending VALUES ('m1')")
+        mirror.reconcile_pending()
+        return mirror, db
+
+    def test_lost_mapping_is_adopted_by_message_id(self):
+        mirror, db = self._adopt({'messages': [{'id': 'b1'}]})
+        self.assertEqual(mirror.b_id_for('m1'), 'b1')
+        self.assertEqual([r[0] for r in db.execute('SELECT a_id FROM pending')], [])
+
+    def test_no_b_copy_leaves_the_message_to_import_normally(self):
+        mirror, db = self._adopt({})
+        self.assertIsNone(mirror.b_id_for('m1'))
+        self.assertEqual([r[0] for r in db.execute('SELECT a_id FROM pending')], [])
+
+
 class CallRetryTest(unittest.TestCase):
     def _http_err(self, status, content=b'{}'):
         return gm.HttpError(type('Resp', (dict,), {'status': status, 'reason': 'err'})(), content)

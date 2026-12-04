@@ -170,6 +170,80 @@ class SyncPassTest(unittest.TestCase):
         self.assertEqual(mirror.meta('sync_token'), 'tok2')
 
 
+class GroupMirrorTest(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.db.executescript(cm.SCHEMA)
+        self.mirror = cm.Mirror(MagicMock(), MagicMock(), self.db, dry_run=False)
+
+    def _groups(self, a_groups, b_groups):
+        self.mirror.a.contactGroups().list().execute.return_value = {'contactGroups': a_groups}
+        self.mirror.b.contactGroups().list().execute.return_value = {'contactGroups': b_groups}
+
+    def test_rename_updates_the_b_group_in_place(self):
+        self.db.execute("INSERT INTO group_map VALUES ('aG1', 'bG1', 'Old')")
+        self._groups([{'resourceName': 'aG1', 'name': 'New', 'groupType': 'USER_CONTACT_GROUP'}],
+                     [{'resourceName': 'bG1', 'name': 'Old', 'groupType': 'USER_CONTACT_GROUP'}])
+        self.mirror.refresh_groups()
+        kwargs = self.mirror.b.contactGroups().update.call_args.kwargs
+        self.assertEqual(kwargs['resourceName'], 'bG1')
+        self.assertEqual(kwargs['body']['contactGroup']['name'], 'New')
+        self.assertEqual(self.mirror.group_map, {'aG1': 'bG1'})
+
+    def test_orphaned_groups_are_deleted(self):
+        self.db.execute("INSERT INTO group_map VALUES ('aG1', 'bG1', 'Gone')")
+        self._groups([],  # A has no user groups at all
+                     [{'resourceName': 'bG1', 'name': 'Gone', 'groupType': 'USER_CONTACT_GROUP'}])
+        self.mirror.refresh_groups()
+        self.mirror.b.contactGroups().delete.assert_called_once()
+        self.assertEqual([r[0] for r in self.db.execute('SELECT a_res FROM group_map')], [])
+
+    def test_mass_group_deletion_refuses(self):
+        for i in range(cm.MAX_SWEEP_GROUPS + 1):
+            self.db.execute("INSERT INTO group_map VALUES (?, ?, ?)", (f'a{i}', f'b{i}', f'Gone{i}'))
+        b_groups = [{'resourceName': f'b{i}', 'name': f'Gone{i}', 'groupType': 'USER_CONTACT_GROUP'}
+                    for i in range(cm.MAX_SWEEP_GROUPS + 1)]
+        self._groups([], b_groups)
+        with self.assertRaises(RuntimeError):
+            self.mirror.refresh_groups()
+        self.mirror.b.contactGroups().delete.assert_not_called()
+
+
+class PendingAdoptionTest(unittest.TestCase):
+    def _adopt(self, results):
+        db = sqlite3.connect(':memory:')
+        db.executescript(cm.SCHEMA)
+        a, b = MagicMock(), MagicMock()
+        a.people().get.return_value.execute.return_value = {
+            'resourceName': 'people/a1', 'etag': 'eA',
+            'emailAddresses': [{'value': 'x@example.com'}],
+        }
+        b.people().searchContacts.return_value.execute.return_value = {'results': results}
+        mirror = cm.Mirror(a, b, db, dry_run=False)
+        db.execute("INSERT INTO pending VALUES ('people/a1')")
+        mirror.reconcile_pending()
+        return mirror, db
+
+    def test_lost_mapping_is_adopted_by_exact_email(self):
+        mirror, db = self._adopt([
+            {'person': {'resourceName': 'people/b1',
+                        'emailAddresses': [{'value': 'x@example.com'}]}},
+        ])
+        self.assertEqual(mirror.row('people/a1'), ('people/b1', 'eA'))
+        self.assertEqual([r[0] for r in db.execute('SELECT a_res FROM pending')], [])
+
+    def test_ambiguous_matches_are_left_for_a_human(self):
+        mirror, db = self._adopt([
+            {'person': {'resourceName': 'people/b1',
+                        'emailAddresses': [{'value': 'x@example.com'}]}},
+            {'person': {'resourceName': 'people/b2',
+                        'emailAddresses': [{'value': 'x@example.com'}]}},
+        ])
+        self.assertIsNone(mirror.row('people/a1'))
+        self.assertEqual(mirror.stats['errors'], 1)
+        self.assertEqual([r[0] for r in db.execute('SELECT a_res FROM pending')], [])
+
+
 class SafetyTest(unittest.TestCase):
     """Deletion-aware listing, sweep guards, and the failed-contact retry queue."""
 

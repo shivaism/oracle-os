@@ -39,10 +39,15 @@ A_FIELDS = PERSON_FIELDS + ',metadata'
 # run, and never sweep at all when A listed nothing while the database still has contacts
 # (an empty listing usually means a partial page or the wrong account, not an empty book).
 MAX_SWEEP_CONTACTS = 500
+# The same guard for the group sweep in refresh_groups: B's user groups are mirrored to
+# match A exactly, and this caps how many may vanish in one run.
+MAX_SWEEP_GROUPS = 50
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS contact (a_res TEXT PRIMARY KEY, b_res TEXT NOT NULL, a_etag TEXT);
 CREATE TABLE IF NOT EXISTS failed (a_res TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pending (a_res TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS group_map (a_res TEXT PRIMARY KEY, b_res TEXT NOT NULL, a_name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -85,21 +90,59 @@ class Mirror:
                                (a_res,)).fetchone()
 
     def refresh_groups(self):
-        """Maps A's user groups to B's groups of the same name, creating missing ones in B."""
+        """Makes B's user groups mirror A's. The map is persisted by A group resource name,
+        so a rename updates B's group in place (memberships keep working) instead of
+        orphaning it; an A-side deletion removes the B group."""
         a_groups = self.all_groups(self.a)
-        b_by_name = {g['name']: g['resourceName'] for g in self.all_groups(self.b)}
+        b_by_id = {g['resourceName']: dict(g) for g in self.all_groups(self.b)}
+        a_res_set = {g['resourceName'] for g in a_groups}
+        old = {row[0]: row[1] for row in self.db.execute(
+            'SELECT a_res, b_res FROM group_map').fetchall()} if not self.dry_run else {}
         self.group_map = {}
         for g in a_groups:
-            b_res = b_by_name.get(g['name'])
-            if b_res is None:
-                if self.dry_run:
-                    continue
-                created = call(lambda: self.b.contactGroups().create(
-                    body={'contactGroup': {'name': g['name']}}))
-                b_res = created['resourceName']
-                b_by_name[g['name']] = b_res
-                log.info('created a contact group in B')
+            b_res = old.get(g['resourceName'])
+            if b_res is not None and b_res in b_by_id:
+                if b_by_id[b_res]['name'] != g['name']:
+                    self.write(lambda: self.b.contactGroups().update(
+                        resourceName=b_res,
+                        body={'contactGroup': {'name': g['name']}},
+                        updateGroupFields='name'))
+                    b_by_id[b_res]['name'] = g['name']
+                    if not self.dry_run:
+                        self.db.execute('UPDATE group_map SET a_name = ? WHERE a_res = ?',
+                                        (g['name'], g['resourceName']))
+                    log.info('renamed a contact group in B: %s', g['name'])
+            else:
+                match = next((b for b in b_by_id.values() if b['name'] == g['name']), None)
+                if match is None:
+                    if self.dry_run:
+                        continue
+                    match = call(lambda: self.b.contactGroups().create(
+                        body={'contactGroup': {'name': g['name']}}))
+                    log.info('created a contact group in B: %s', g['name'])
+                b_res = match['resourceName']
+                if not self.dry_run:
+                    self.db.execute('INSERT OR REPLACE INTO group_map VALUES (?, ?, ?)',
+                                    (g['resourceName'], b_res, g['name']))
             self.group_map[g['resourceName']] = b_res
+        if self.dry_run:
+            return
+        a_names = {g['name'] for g in a_groups}
+        orphans = [b for b in b_by_id.values()
+                   if b.get('groupType') == 'USER_CONTACT_GROUP' and b['name'] not in a_names]
+        if len(orphans) > MAX_SWEEP_GROUPS:
+            raise RuntimeError(
+                '%d B groups have no counterpart in A (threshold %d); refusing to delete - '
+                'check what happened in A before running again' % (len(orphans), MAX_SWEEP_GROUPS))
+        for b_grp in orphans:
+            try:
+                self.write(lambda: self.b.contactGroups().delete(resourceName=b_grp['resourceName']))
+            except HttpError as err:
+                if err.resp.status != 404:
+                    raise
+            self.db.execute('DELETE FROM group_map WHERE b_res = ?', (b_grp['resourceName'],))
+            log.info('deleted an orphaned contact group in B: %s', b_grp['name'])
+        self.db.commit()
 
     def all_groups(self, svc):
         groups, page = [], None
@@ -161,11 +204,17 @@ class Mirror:
                 self.db_write('UPDATE contact SET a_etag = ? WHERE a_res = ?', (a_etag, a_res))
                 self.stats['updated'] += 1
                 return
+        # Journal before the write: if we crash after B accepted the contact but before the
+        # mapping commits, the next run adopts that copy instead of creating a duplicate.
+        if not self.dry_run:
+            self.db_write('INSERT OR IGNORE INTO pending VALUES (?)', (a_res,))
         res = self.write(lambda: self.b.people().createContact(
             body=body, personFields=PERSON_FIELDS))
         if res is not None:
             self.db_write('INSERT INTO contact VALUES (?, ?, ?)',
                           (a_res, res['resourceName'], a_etag))
+        if not self.dry_run:
+            self.db_write('DELETE FROM pending WHERE a_res = ?', (a_res,))
         self.stats['created'] += 1
 
     def delete(self, a_res):
@@ -264,8 +313,46 @@ class Mirror:
             log.warning('%d contact(s) still failing after retry: %s',
                         len(still), ', '.join(still[:5]))
 
+    def reconcile_pending(self):
+        """Adopts contacts that B accepted before a crash lost the mapping. The adoption
+        matches on the exact primary email only; anything ambiguous is left for a human."""
+        if self.dry_run:
+            return
+        rows = [r[0] for r in self.db.execute('SELECT a_res FROM pending').fetchall()]
+        for a_res in rows:
+            self.db_write('DELETE FROM pending WHERE a_res = ?', (a_res,))
+            if self.row(a_res):
+                continue  # the mapping committed after all
+            try:
+                person = call(lambda: self.a.people().get(resourceName=a_res,
+                                                           personFields=A_FIELDS))
+            except HttpError as err:
+                if err.resp.status == 404:
+                    continue  # gone from A before it was ever mirrored
+                self.db_write('INSERT OR IGNORE INTO pending VALUES (?)', (a_res,))
+                raise
+            emails = [e['value'] for e in person.get('emailAddresses', []) if e.get('value')]
+            if not emails:
+                log.warning('a pending contact has no email to match on; creating it (a duplicate is possible)')
+                continue
+            results = call(lambda: self.b.people().searchContacts(
+                query=emails[0], pageSize=10, readMask='emailAddresses')).get('results', [])
+            matches = [r.get('person', {}) for r in results
+                       if any(e.get('value') == emails[0]
+                              for e in r.get('person', {}).get('emailAddresses', []))]
+            if len(matches) > 1:
+                self.stats['errors'] += 1
+                log.error('B has %d contacts with the email %s; not adopting %s - resolve by hand',
+                          len(matches), emails[0], a_res)
+                continue
+            if len(matches) == 1:
+                self.db_write('INSERT OR REPLACE INTO contact VALUES (?, ?, ?)',
+                              (a_res, matches[0]['resourceName'], person.get('etag', '')))
+                log.info('adopted the B copy of a contact whose mapping was lost: %s', a_res)
+
     def run(self):
         self.refresh_groups()
+        self.reconcile_pending()
         token = self.meta('sync_token')
         try:
             newest = self.full() if token is None else self.incremental(token)

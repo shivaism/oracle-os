@@ -35,11 +35,16 @@ SKIP_IN_A = {'DRAFT', 'CHAT'}
 # The deletion sweep in full() stops here and raises an error instead: it means a run saw a
 # whole mailbox vanish from A, which is far more likely a bug than a real mass deletion.
 MAX_SWEEP_TRASH = 1000
+# The same guard for the label sweep in refresh_labels: B's user labels are mirrored to
+# match A exactly, and this caps how many may vanish in one run.
+MAX_SWEEP_LABELS = 50
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS msg (a_id TEXT PRIMARY KEY, b_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS listed (a_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS failed (a_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pending (a_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS label_map (a_id TEXT PRIMARY KEY, b_id TEXT NOT NULL, a_name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -89,23 +94,57 @@ class Mirror:
         return set(msg.get('labelIds', []))
 
     def refresh_labels(self):
-        """Maps A's user labels to B's labels of the same name, creating missing ones in B."""
-        a_labels = call(lambda: self.a.users().labels().list(userId='me'))['labels']
-        b_by_name = {lab['name']: lab['id']
-                     for lab in call(lambda: self.b.users().labels().list(userId='me'))['labels']}
+        """Makes B's user labels mirror A's. The map is persisted by A label id, so a rename
+        updates B's label in place (every mirrored message keeps it) instead of orphaning it;
+        an A-side deletion removes the B label, which strips it from B's messages too."""
+        a_labels = [lab for lab in call(lambda: self.a.users().labels().list(userId='me'))['labels']
+                    if lab['type'] == 'user']
+        b_by_id = {lab['id']: dict(lab)
+                   for lab in call(lambda: self.b.users().labels().list(userId='me'))['labels']}
+        a_ids = {lab['id'] for lab in a_labels}
+        old = {row[0]: row[1] for row in self.db.execute(
+            'SELECT a_id, b_id FROM label_map').fetchall()} if not self.dry_run else {}
         self.user_labels = {}
         for lab in a_labels:
-            if lab['type'] != 'user':
-                continue
-            b_id = b_by_name.get(lab['name'])
-            if b_id is None:
-                if self.dry_run:
-                    continue
-                b_id = call(lambda: self.b.users().labels().create(
-                    userId='me', body={'name': lab['name']}))['id']
-                b_by_name[lab['name']] = b_id
-                log.info('created a label in B')
+            b_id = old.get(lab['id'])
+            if b_id is not None and b_id in b_by_id:
+                if b_by_id[b_id]['name'] != lab['name']:
+                    renamed = dict(b_by_id[b_id])
+                    renamed['name'] = lab['name']
+                    self.write(lambda: self.b.users().labels().update(
+                        userId='me', id=b_id, body=renamed))
+                    b_by_id[b_id] = renamed
+                    if not self.dry_run:
+                        self.db.execute('UPDATE label_map SET a_name = ? WHERE a_id = ?',
+                                        (lab['name'], lab['id']))
+                    log.info('renamed a label in B: %s', lab['name'])
+            else:
+                match = next((b for b in b_by_id.values() if b['name'] == lab['name']), None)
+                if match is None:
+                    if self.dry_run:
+                        continue
+                    match = call(lambda: self.b.users().labels().create(
+                        userId='me', body={'name': lab['name']}))
+                    log.info('created a label in B: %s', lab['name'])
+                b_id = match['id']
+                if not self.dry_run:
+                    self.db.execute('INSERT OR REPLACE INTO label_map VALUES (?, ?, ?)',
+                                    (lab['id'], b_id, lab['name']))
             self.user_labels[lab['id']] = b_id
+        if self.dry_run:
+            return
+        a_names = {lab['name'] for lab in a_labels}
+        orphans = [b for b in b_by_id.values()
+                   if b['type'] == 'user' and b['name'] not in a_names]
+        if len(orphans) > MAX_SWEEP_LABELS:
+            raise RuntimeError(
+                '%d B labels have no counterpart in A (threshold %d); refusing to delete - '
+                'check what happened in A before running again' % (len(orphans), MAX_SWEEP_LABELS))
+        for b_lab in orphans:
+            self.write(lambda: self.b.users().labels().delete(userId='me', id=b_lab['id']))
+            self.db.execute('DELETE FROM label_map WHERE b_id = ?', (b_lab['id'],))
+            log.info('deleted an orphaned label in B: %s', b_lab['name'])
+        self.db.commit()
 
     def to_b(self, a_label_ids):
         out = set()
@@ -138,6 +177,10 @@ class Mirror:
             return
         raw = call(lambda: self.a.users().messages().get(userId='me', id=a_id, format='raw'))['raw']
         body = {'raw': raw, 'labelIds': sorted(self.to_b(a_labels))}
+        # Journal before the write: if we crash after B accepted the message but before the
+        # mapping commits, the next run adopts that copy instead of inserting a duplicate.
+        self.db.execute('INSERT OR IGNORE INTO pending VALUES (?)', (a_id,))
+        self.db.commit()
         # insert, not import: import runs the account's delivery rules, and B forwards new mail to A.
         try:
             res = self.write(lambda: self.b.users().messages().insert(
@@ -150,6 +193,7 @@ class Mirror:
                 userId='me', body=body, internalDateSource='receivedTime'))
         if res is not None:
             self.db.execute('INSERT OR REPLACE INTO msg VALUES (?, ?)', (a_id, res['id']))
+            self.db.execute('DELETE FROM pending WHERE a_id = ?', (a_id,))
             self.db.commit()
         self.stats['imported'] += 1
 
@@ -232,6 +276,41 @@ class Mirror:
                 self.db.commit()
         return still_failed
 
+    def reconcile_pending(self):
+        """Adopts copies that B accepted before a crash lost the mapping: search B for the
+        message's RFC 822 Message-ID and record the match instead of inserting a duplicate."""
+        if self.dry_run:
+            return
+        rows = [r[0] for r in self.db.execute('SELECT a_id FROM pending').fetchall()]
+        for a_id in rows:
+            self.db.execute('DELETE FROM pending WHERE a_id = ?', (a_id,))
+            try:
+                meta = call(lambda: self.a.users().messages().get(
+                    userId='me', id=a_id, format='metadata',
+                    metadataHeaders=['Message-ID']))
+            except HttpError as err:
+                if err.resp.status == 404:
+                    # Gone from A before it was ever mirrored: nothing to adopt or insert.
+                    self.db.commit()
+                    continue
+                self.db.execute('INSERT OR IGNORE INTO pending VALUES (?)', (a_id,))
+                self.db.commit()
+                raise
+            msgid = next((h['value'] for h in meta.get('payload', {}).get('headers', [])
+                          if h['name'] == 'Message-ID'), None)
+            if not msgid:
+                # Nothing to search by; import normally (a duplicate is then undetectable).
+                self.db.commit()
+                continue
+            found = call(lambda: self.b.users().messages().list(
+                userId='me', q=f'rfc822msgid:{msgid}')).get('messages', [])
+            if len(found) == 1:
+                self.db.execute('INSERT OR REPLACE INTO msg VALUES (?, ?)', (a_id, found[0]['id']))
+                log.info('adopted the B copy of a message whose mapping was lost: %s', a_id)
+            elif len(found) > 1:
+                log.warning('B has %d copies of %s; not adopting', len(found), a_id)
+            self.db.commit()
+
     # ---- whole-account passes ----
 
     def incremental(self, start):
@@ -313,6 +392,7 @@ class Mirror:
 
     def run(self):
         self.refresh_labels()
+        self.reconcile_pending()
         if self.full_mode():
             self.full()
         else:
