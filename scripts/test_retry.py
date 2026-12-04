@@ -2,12 +2,15 @@
 # Checks the retry table, the label mapping, and the full-pass decision. Run: python3 scripts/test_retry.py
 import importlib.machinery
 import importlib.util
+import json
 import os
 import sqlite3
 import sys
 import types
 import unittest
 from unittest.mock import MagicMock, patch
+
+from google.auth.exceptions import TransportError as AuthTransportError
 
 try:
     import google.oauth2.credentials  # noqa: F401
@@ -29,6 +32,11 @@ except ModuleNotFoundError:
     googleapiclient_disc.build = MagicMock()
     googleapiclient_err = types.ModuleType('googleapiclient.errors')
     googleapiclient_err.HttpError = _HttpError
+
+    class _TransportError(Exception):
+        pass
+
+    googleapiclient_err.TransportError = _TransportError
     sys.modules.update({
         'google': google,
         'google.oauth2': google_oauth2,
@@ -117,12 +125,8 @@ class FullModeTest(unittest.TestCase):
         self.mirror.set_meta('full_history', '')
         self.assertTrue(self.mirror.full_mode())
 
-    def test_completed_pass_deletes_its_marker(self):
-        self.mirror.set_meta('full_history', '12340')
-        self.mirror.set_meta('full_page', '')
-        self.mirror.set_meta('history', '12345')
-        self.db.execute("DELETE FROM meta WHERE key IN ('full_history', 'full_page')")
-        self.assertFalse(self.mirror.full_mode())
+    # Marker teardown after a completed pass is covered by PassTest.test_full_pass_*, which
+    # drives a real run and asserts full_history is gone.
 
 
 class PassTest(unittest.TestCase):
@@ -217,8 +221,8 @@ class PassTest(unittest.TestCase):
 
 
 class CallRetryTest(unittest.TestCase):
-    def _http_err(self, status):
-        return gm.HttpError(type('Resp', (dict,), {'status': status, 'reason': 'err'})(), b'{}')
+    def _http_err(self, status, content=b'{}'):
+        return gm.HttpError(type('Resp', (dict,), {'status': status, 'reason': 'err'})(), content)
 
     def test_retries_transient_errors_and_succeeds(self):
         attempts = [self._http_err(429), self._http_err(503), 'ok']
@@ -238,6 +242,45 @@ class CallRetryTest(unittest.TestCase):
             with self.assertRaises(gm.HttpError):
                 gm.call(lambda: MagicMock(execute=MagicMock(side_effect=self._http_err(404))))
         sleep.assert_not_called()
+
+    def test_rate_limit_errors_exhaust_after_five_backoffs(self):
+        with patch('mirror_lib.time.sleep') as sleep:
+            with patch('mirror_lib.random.random', return_value=0):
+                with self.assertRaises(gm.HttpError):
+                    gm.call(lambda: MagicMock(execute=MagicMock(side_effect=self._http_err(429))))
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4, 8, 16])
+
+    def test_403_rate_limit_is_retried(self):
+        content = json.dumps({'error': {'errors': [{'reason': 'rateLimitExceeded'}]}}).encode()
+        attempts = [self._http_err(403, content), 'ok']
+
+        def req():
+            val = attempts.pop(0)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+        with patch('mirror_lib.time.sleep'), patch('mirror_lib.random.random', return_value=0):
+            self.assertEqual(gm.call(lambda: MagicMock(execute=req)), 'ok')
+
+    def test_403_permission_error_is_not_retried(self):
+        content = json.dumps({'error': {'errors': [{'reason': 'forbidden'}]}}).encode()
+        with patch('mirror_lib.time.sleep') as sleep:
+            with self.assertRaises(gm.HttpError):
+                gm.call(lambda: MagicMock(execute=MagicMock(side_effect=self._http_err(403, content))))
+        sleep.assert_not_called()
+
+    def test_transport_errors_are_retried(self):
+        attempts = [AuthTransportError('connection reset'), 'ok']
+
+        def req():
+            val = attempts.pop(0)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+        with patch('mirror_lib.time.sleep'), patch('mirror_lib.random.random', return_value=0):
+            self.assertEqual(gm.call(lambda: MagicMock(execute=req)), 'ok')
 
 
 if __name__ == '__main__':

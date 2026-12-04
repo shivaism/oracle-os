@@ -19,7 +19,7 @@ install -m 0600 "$CREDENTIALS_DIRECTORY/rclone.conf" "$config"
 
 rclone sync "$src" "$dest" \
     --config "$config" \
-    --max-delete "${MAX_DELETE:-1000}" \
+    --max-delete 1000 \
     --track-renames \
     --fast-list \
     --log-level INFO \

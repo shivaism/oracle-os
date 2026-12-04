@@ -159,7 +159,10 @@ class Mirror:
             b_labels.discard('TRASH')
             self.stats['untrashed'] += 1
         want = self.to_b(a_labels)
-        managed = KEEP_SYSTEM | set(self.user_labels.values())
+        # SPAM is managed (unlike TRASH, which only the trash/untrash endpoints may touch):
+        # Gmail's own inbound filtering can file a freshly inserted message under Spam in B,
+        # and nothing else would ever correct it.
+        managed = KEEP_SYSTEM | {'SPAM'} | set(self.user_labels.values())
         add = sorted(want - b_labels)
         remove = sorted((b_labels & managed) - want)
         if add or remove:
@@ -350,8 +353,13 @@ def main():
     state_dir = os.environ['STATE_DIRECTORY']
     a = service(os.path.join(creds_dir, 'a.json'))
     b = service(os.path.join(creds_dir, 'b.json'))
-    db = sqlite3.connect(os.path.join(state_dir, 'state.sqlite3'))
-    db.executescript(SCHEMA)
+    db_path = os.path.join(state_dir, 'state.sqlite3')
+    if args.dry_run:
+        # Read-only mode must not create state: open an existing database only.
+        db = sqlite3.connect(f'file:{db_path}?mode=rw', uri=True)
+    else:
+        db = sqlite3.connect(db_path)
+        db.executescript(SCHEMA)
 
     mirror = Mirror(a, b, db, args.dry_run)
     ok = mirror.run()

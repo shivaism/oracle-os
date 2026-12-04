@@ -29,6 +29,11 @@ except ModuleNotFoundError:
     googleapiclient_disc.build = MagicMock()
     googleapiclient_err = types.ModuleType('googleapiclient.errors')
     googleapiclient_err.HttpError = _HttpError
+
+    class _TransportError(Exception):
+        pass
+
+    googleapiclient_err.TransportError = _TransportError
     sys.modules.update({
         'google': google,
         'google.oauth2': google_oauth2,
@@ -163,6 +168,75 @@ class SyncPassTest(unittest.TestCase):
         ])
         self.assertIsNone(mirror.row('people/a2'))
         self.assertEqual(mirror.meta('sync_token'), 'tok2')
+
+
+class SafetyTest(unittest.TestCase):
+    """Deletion-aware listing, sweep guards, and the failed-contact retry queue."""
+
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.db.executescript(cm.SCHEMA)
+
+    def _services(self, connections, next_sync_token='tok2'):
+        a = MagicMock()
+        a.contactGroups().list().execute.return_value = {'contactGroups': []}
+        a.people().connections().list().execute.return_value = {
+            'connections': connections, 'nextSyncToken': next_sync_token,
+        }
+        b = MagicMock()
+        b.contactGroups().list().execute.return_value = {'contactGroups': []}
+        return a, b
+
+    def test_field_mask_requests_metadata_for_deletion_detection(self):
+        a, b = self._services([])
+        cm.Mirror(a, b, self.db, dry_run=True).full()
+        fields = a.people().connections().list.call_args.kwargs['personFields']
+        self.assertIn('metadata', fields.split(','))
+
+    def test_token_advances_and_failures_are_recorded(self):
+        a, b = self._services([
+            {'resourceName': 'people/ok', 'etag': 'e1', 'names': [{'givenName': 'Ok'}]},
+            {'resourceName': 'people/bad', 'etag': 'e2', 'names': [{'givenName': 'Bad'}]},
+        ])
+        b.people().createContact.side_effect = [
+            MagicMock(execute=MagicMock(return_value={'resourceName': 'people/b-ok'})),
+            cm.HttpError(type('Resp', (dict,), {'status': 400, 'reason': 'Bad Request'})(), b'{}'),
+        ]
+        # The in-run retry of the failed contact must also fail, so the row survives the run.
+        a.people().get.side_effect = cm.HttpError(
+            type('Resp', (dict,), {'status': 500, 'reason': 'Backend Error'})(), b'{}')
+        mirror = cm.Mirror(a, b, self.db, dry_run=False)
+        ok = mirror.run()
+        self.assertFalse(ok)
+        # The token advances despite the failure: the contact is retried from the failed table.
+        self.assertEqual(mirror.meta('sync_token'), 'tok2')
+        self.assertEqual([r[0] for r in self.db.execute('SELECT a_res FROM failed')],
+                         ['people/bad'])
+
+    def test_failed_contact_is_retried_next_run(self):
+        self.db.execute("INSERT INTO failed VALUES ('people/bad')")
+        self.db.commit()
+        a, b = self._services([], next_sync_token=None)
+        a.people().get.return_value.execute.return_value = {
+            'resourceName': 'people/bad', 'etag': 'e9', 'names': [{'givenName': 'Bad'}],
+        }
+        b.people().createContact.return_value.execute.return_value = {'resourceName': 'people/b-bad'}
+        mirror = cm.Mirror(a, b, self.db, dry_run=False)
+        ok = mirror.run()
+        self.assertTrue(ok)
+        self.assertEqual([r[0] for r in self.db.execute('SELECT a_res FROM failed')], [])
+        self.assertEqual(mirror.row('people/bad'), ('people/b-bad', 'e9'))
+
+    def test_sweep_refuses_to_delete_everything_when_a_lists_nothing(self):
+        self.db.execute("INSERT INTO contact VALUES ('people/a1', 'people/b1', 'etag0')")
+        self.db.commit()
+        a, b = self._services([], next_sync_token='tok-fresh')
+        mirror = cm.Mirror(a, b, self.db, dry_run=False)
+        with self.assertRaises(RuntimeError):
+            mirror.run()
+        self.assertIsNotNone(mirror.row('people/a1'))
+        b.people().deleteContact.assert_not_called()
+        self.assertIsNone(mirror.meta('sync_token'))
 
 
 if __name__ == '__main__':

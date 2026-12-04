@@ -24,7 +24,12 @@ rclone sync "$src" "$dest" \
     --log-level INFO
 
 # Check the copy against the source, by hash. --one-way: extra files on the VM are fine.
-rclone check "$src" "$dest" --config "$config" --one-way --fast-list --log-level NOTICE
+# The check re-lists both sides, doubling the Drive API traffic of a sync day, so it runs
+# weekly; a failed sync already fails the job, and this is the belt-and-braces layer.
+if [ "$(date -u +%u)" = 7 ]; then
+    rclone check "$src" "$dest" --config "$config" --one-way --fast-list --log-level NOTICE
+fi
 
-# Drop trash older than 30 days.
-find "$trash" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf -- {} + 2>/dev/null || true
+# Drop trash older than 30 days. A failing prune must fail the job: silent accumulation
+# would fill the state volume with nothing but a disk alarm to show for it.
+find "$trash" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf -- {} +

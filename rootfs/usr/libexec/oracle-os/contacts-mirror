@@ -30,8 +30,19 @@ PERSON_FIELDS = ','.join([
     'userDefined', 'imClients', 'externalIds', 'genders', 'locales', 'memberships',
 ])
 
+# A-side reads must also request 'metadata': the People API returns only the requested
+# fields, and a deletion is reported ONLY as metadata.deleted. Without it, a contact deleted
+# in A arrives as a bare person and would be upserted (wiping B's copy) instead of deleted.
+A_FIELDS = PERSON_FIELDS + ',metadata'
+
+# Safety valve for the full-pass sweep: never delete more than this many B contacts in one
+# run, and never sweep at all when A listed nothing while the database still has contacts
+# (an empty listing usually means a partial page or the wrong account, not an empty book).
+MAX_SWEEP_CONTACTS = 500
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS contact (a_res TEXT PRIMARY KEY, b_res TEXT NOT NULL, a_etag TEXT);
+CREATE TABLE IF NOT EXISTS failed (a_res TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -171,18 +182,19 @@ class Mirror:
             self.stats['deleted'] += 1
         self.db_write('DELETE FROM contact WHERE a_res = ?', (a_res,))
 
-    def safe(self, fn, *args):
+    def safe(self, fn, key, *args):
         try:
             fn(*args)
-        except Exception:  # one contact failing must not stop the rest; the run is retried
+        except Exception:  # one contact failing must not stop the rest; it is retried next run
             self.stats['errors'] += 1
             log.exception('a contact failed to sync')
+            self.db_write('INSERT OR IGNORE INTO failed VALUES (?)', (key,))
 
     # ---- whole-account passes ----
 
     def list_connections(self, token, page):
         return call(lambda: self.a.people().connections().list(
-            resourceName='people/me', personFields=PERSON_FIELDS, pageSize=1000,
+            resourceName='people/me', personFields=A_FIELDS, pageSize=1000,
             requestSyncToken=True, syncToken=token, pageToken=page))
 
     def incremental(self, token):
@@ -191,9 +203,9 @@ class Mirror:
             resp = self.list_connections(token, page)
             for person in resp.get('connections', []):
                 if person.get('metadata', {}).get('deleted'):
-                    self.safe(self.delete, person['resourceName'])
+                    self.safe(self.delete, person['resourceName'], person['resourceName'])
                 else:
-                    self.safe(self.upsert, person)
+                    self.safe(self.upsert, person['resourceName'], person)
             page = resp.get('nextPageToken')
             if not page:
                 newest = resp.get('nextSyncToken')
@@ -206,15 +218,51 @@ class Mirror:
             resp = self.list_connections(None, page)
             for person in resp.get('connections', []):
                 seen.add(person['resourceName'])
-                self.safe(self.upsert, person)
+                if person.get('metadata', {}).get('deleted'):
+                    self.safe(self.delete, person['resourceName'], person['resourceName'])
+                else:
+                    self.safe(self.upsert, person['resourceName'], person)
             page = resp.get('nextPageToken')
             if not page:
                 newest = resp.get('nextSyncToken')
                 break
-        for (a_res,) in self.db.execute('SELECT a_res FROM contact').fetchall():
-            if a_res not in seen:
-                self.safe(self.delete, a_res)
+        known = [row[0] for row in self.db.execute('SELECT a_res FROM contact').fetchall()]
+        gone = [a for a in known if a not in seen]
+        if not seen and known:
+            raise RuntimeError(
+                'A listed no contacts but the state database has %d; refusing to sweep '
+                '(an empty listing usually means a partial page or the wrong account)' % len(known))
+        if len(gone) > MAX_SWEEP_CONTACTS:
+            raise RuntimeError(
+                'the full pass would delete %d contacts (threshold %d); refusing to sweep - '
+                'investigate account A before deleting' % (len(gone), MAX_SWEEP_CONTACTS))
+        for a_res in gone:
+            self.safe(self.delete, a_res, a_res)
         return newest
+
+    def retry_failed(self):
+        """Retries contacts that failed in earlier passes; A is queried again for each."""
+        still = []
+        for (a_res,) in self.db.execute('SELECT a_res FROM failed').fetchall():
+            try:
+                person = call(lambda: self.a.people().get(resourceName=a_res,
+                                                           personFields=A_FIELDS))
+                if person.get('metadata', {}).get('deleted'):
+                    self.delete(a_res)
+                else:
+                    self.upsert(person)
+            except HttpError as err:
+                if err.resp.status == 404:
+                    self.db_write('DELETE FROM failed WHERE a_res = ?', (a_res,))
+                else:
+                    still.append(a_res)
+            except Exception:
+                still.append(a_res)
+            else:
+                self.db_write('DELETE FROM failed WHERE a_res = ?', (a_res,))
+        if still:
+            log.warning('%d contact(s) still failing after retry: %s',
+                        len(still), ', '.join(still[:5]))
 
     def run(self):
         self.refresh_groups()
@@ -227,7 +275,10 @@ class Mirror:
                 raise
             log.warning('the saved sync point has expired; comparing every contact')
             newest = self.full()
-        if self.stats['errors'] == 0 and newest:
+        self.retry_failed()
+        # The token advances even when contacts failed: failures are recorded in the failed
+        # table and retried on every run, so one poison contact must not replay the whole feed.
+        if newest:
             self.set_meta('sync_token', newest)
         self.db.commit()
         log.info('pass finished: %s', self.stats)
@@ -250,8 +301,13 @@ def main():
     state_dir = os.environ['STATE_DIRECTORY']
     a = service(os.path.join(creds_dir, 'a.json'))
     b = service(os.path.join(creds_dir, 'b.json'))
-    db = sqlite3.connect(os.path.join(state_dir, 'state.sqlite3'))
-    db.executescript(SCHEMA)
+    db_path = os.path.join(state_dir, 'state.sqlite3')
+    if args.dry_run:
+        # Read-only mode must not create state: open an existing database only.
+        db = sqlite3.connect(f'file:{db_path}?mode=rw', uri=True)
+    else:
+        db = sqlite3.connect(db_path)
+        db.executescript(SCHEMA)
 
     ok = Mirror(a, b, db, args.dry_run).run()
     sys.exit(0 if ok else 1)

@@ -11,6 +11,7 @@
 # delete the file here.
 import argparse
 import os
+import sys
 
 from google_auth_oauthlib.flow import InstalledAppFlow
 
@@ -29,7 +30,11 @@ args = ap.parse_args()
 
 flow = InstalledAppFlow.from_client_secrets_file(args.client, [SCOPES[args.scope]])
 creds = flow.run_local_server(port=0, access_type='offline', prompt='consent')
-fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+# The consent screen lets a user uncheck a scope; catch it here rather than as 403s on the VM.
+if SCOPES[args.scope] not in creds.scopes:
+    sys.exit(f'Google granted fewer scopes than requested: {sorted(creds.scopes)}')
+# O_NOFOLLOW: never write a refresh token through a pre-existing symlink.
+fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
 os.fchmod(fd, 0o600)
 with open(fd, 'w') as f:
     f.write(creds.to_json())

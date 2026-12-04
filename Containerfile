@@ -76,7 +76,7 @@ RUN set -eux; \
         /etc/greenboot/red.d/50-oracle-boot-failed \
         /etc/greenboot/green.d/50-oracle-boot-ok \
     && chmod 0644 /usr/libexec/oracle-os/mirror_lib.py \
-    && find /usr/libexec/oracle-os -name '__pycache__' -o -name '*.pyc' -exec rm -rf {} + \
+    && find /usr/libexec/oracle-os \( -name '__pycache__' -o -name '*.pyc' \) -exec rm -rf {} + \
     && ln -sf /usr/libexec/oracle-os/oracle-upgrade /usr/bin/oracle-upgrade \
     && ln -sf /usr/libexec/oracle-os/vps-wireguard /usr/bin/vps-wireguard \
     && ln -sf /usr/libexec/oracle-os/vm-health /usr/bin/vm-health \
