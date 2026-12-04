@@ -66,7 +66,7 @@ ls /var/lib/oracle-os/sigpolicy-enforced
 sudo bootc switch --enforce-container-sigpolicy ghcr.io/shivaism/oracle-os:sha-unsigned-test   # must be refused
 ```
 
-If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced".
+If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced" (that failure path is covered by `scripts/test-sigpolicy.sh` unit tests; the happy path is proven live on every seed first boot).
 
 ### First-Boot Setup
 
@@ -79,9 +79,11 @@ If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced
   findmnt /var/srv/state
   sudo nft list table inet vps
   systemctl --failed --no-legend
-  sudo ausearch -m avc -ts boot
+  sudo journalctl -b -g 'avc:.*denied'
   sudo cscli bouncers list
   ```
+
+`ausearch` is not installed on the image (the `audit` package is not shipped), so SELinux denials are read with `journalctl -b -g 'avc:.*denied'`. Two denials are known-benign and appear on every boot: bootc's own capability probe (`invalid_context="…invalid_bootcinstall_testlabel_t…"`, six lines from `unconfined_service_t` around the greenboot `/boot` remount), and a `permissive=1` `bootupctl` read of the unlabelled `/boot/bootupd-state.json` (the domain is permissive, so the access is allowed and only logged). Any other denial is a real finding.
 
 ---
 
@@ -188,11 +190,15 @@ sudo bootc switch ghcr.io/shivaism/oracle-os:sha-<commit>  # pin a specific sign
 
 `boot.automount` is masked (`/dev/null`) and `oracle-upgrade` runs `ostree admin finalize-staged` before rebooting so staged upgrades are never dropped at shutdown. `greenboot` requires `sshd.service`, `chronyd.service`, and a network check (a default route, and the OCI metadata endpoint answering). It deliberately does not require WireGuard or the mirror jobs: their configuration lives on the state volume, and `vm-health` alerts on failed units instead.
 
+How the rollback counter works (upstream `greenboot` mechanics, worth knowing when reading `grub2-editenv list`): arming happens only when `ostree-finalize-staged` stops, which sets `boot_counter=$GREENBOOT_MAX_BOOT_ATTEMTS` (default 3) and `boot_success=0`; every boot that starts while `boot_success=0` decrements the counter, and grub boots the fallback (previous) deployment when it *finds* the counter at `0`/`-1`, which the next boot's `bootc rollback` turns into the permanent rollback. A green boot unsets the counter entirely. Two consequences: the number of failing boots before rollback equals the counter value as the failing sequence began, so stale counter state left between test attempts makes a rollback come one or more boots sooner than `GREENBOOT_MAX_BOOT_ATTEMPTS` suggests (observed during the rehearsal: two failing boots with the default of 3), and a green boot disarms the mechanism until the next finalize.
+
 If a new `:stable` fails greenboot and the VM rolls back, the red hook records the failed image digest in `/var/lib/vm-health/failed-digests` and `vm-health` emails an alert. `oracle-upgrade` then skips that digest until `:stable` moves on, so the next weekly window does not repeat the failed boot. To try it again anyway:
 
 ```bash
 sudo oracle-upgrade --retry-failed
 ```
+
+`--retry-failed` stages the digest but leaves it on the failed list: the green hook clears it only after the retried image boots green, so a staging attempt that fails partway (registry error, mismatched digest) does not lose the memory that this image failed here once.
 
 ### Image Builds
 
