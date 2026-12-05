@@ -143,8 +143,9 @@ The first pass runs a full sync (correct on a fresh install, where Mirror Accoun
 
 ### Alerts
 
-- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `crowdsec` + `crowdsec-firewall-bouncer`, enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
+- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `crowdsec` + `crowdsec-firewall-bouncer`, `beszel-agent` (when provisioned), `wg-home` handshake age (>10m after a 5m boot grace), enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
 - **CrowdSec & `homelab-digest` security summary:** `crowdsec` reads `sshd.service` from `journalctl`, enforces bans via `crowdsec-firewall-bouncer-nftables`, and `vm-health` writes `/run/vm-health/security.txt` for restricted SSH user `homelab-status`.
+- **Beszel monitoring (`beszel-agent.service`):** Polled by the `homelab-os` Beszel hub over `wg-home` on TCP `45876` (monitoring `/var`, `/var/srv/state`, systemd units, and `journalctl` logs; skipped until `/etc/beszel-agent/beszel-agent.env` carries `KEY="ssh-ed25519 ..."` from the Beszel UI).
 
 <details>
 <summary>One-time setup: email alerts and heartbeat</summary>
@@ -210,7 +211,7 @@ sudo oracle-upgrade --retry-failed
 ### Recovery
 
 1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
-2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}`.
+2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}` and `/etc/beszel-agent/beszel-agent.env`.
 3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R vpn.shiva.co` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
 ### Rolling Back to Ubuntu After a Cutover

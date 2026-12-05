@@ -29,9 +29,12 @@ check() {
 
 # Every tool the VM and its jobs rely on.
 for tool in sshd sudo wg wg-quick nft msmtp chronyd fish tic curl jq ip ping tar gzip \
-            restorecon python3 rclone bootc cscli; do
+            restorecon python3 rclone bootc cscli beszel-agent; do
     check "tool $tool" command -v "$tool"
 done
+
+# Beszel agent binary runs cleanly.
+check "beszel-agent cli" /usr/bin/beszel-agent --help
 
 # Mirror scripts must import googleapiclient and google.oauth2 cleanly across Python bumps.
 check "gmail-mirror import" /usr/libexec/oracle-os/gmail-mirror --help
@@ -157,7 +160,7 @@ check_backup_stage() {
         /usr/share/oracle-os/ssh/authorised_keys/homelab-backup
     grep -q '^u homelab-backup 916 ' /usr/lib/sysusers.d/oracle-os.conf
     grep -q 'homelab-backup' /etc/ssh/sshd_config.d/10-oracle.conf
-    for conf in wireguard gmail-mirror contacts-mirror vm-health; do
+    for conf in wireguard gmail-mirror contacts-mirror vm-health beszel-agent; do
         test -f "/etc/vm-backup.d/$conf.conf"
         grep -qE '^(db|dir)=' "/etc/vm-backup.d/$conf.conf"
     done

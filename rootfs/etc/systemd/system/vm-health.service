@@ -4,7 +4,7 @@ Description=Hourly health check for the VM, with alerts and a heartbeat
 # to an hour after a reboot. Order after the tunnels and the CrowdSec units themselves —
 # the init unit is skipped on every boot but the seed's first, so ordering against it
 # alone let the boot-time run race CrowdSec's startup and alert on inactive units.
-After=oracle-crowdsec-init.service crowdsec.service crowdsec-firewall-bouncer.service vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service
+After=oracle-crowdsec-init.service crowdsec.service crowdsec-firewall-bouncer.service vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service beszel-agent.service
 
 [Service]
 Type=oneshot

@@ -1,0 +1,33 @@
+[Unit]
+Description=Beszel agent: host metrics for the homelab Beszel hub over wg-home
+After=network-online.target var-srv-state.mount vps-wireguard.service wg-quick@wg-home.service
+Wants=network-online.target
+# Skips cleanly until /etc/beszel-agent/beszel-agent.env holds the hub's public SSH key.
+ConditionPathExists=/etc/beszel-agent/beszel-agent.env
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# Listen in SSH server mode; table inet vps allows TCP 45876 only over wg-home, and the
+# agent accepts only the hub's public SSH key from beszel-agent.env.
+Environment=LISTEN=0.0.0.0:45876
+# Under bootc, / is a read-only composefs view reporting 100% used; report /var and /var/srv/state.
+Environment=FILESYSTEM=/var
+Environment=EXTRA_FILESYSTEMS=/var/srv/state
+EnvironmentFile=/etc/beszel-agent/beszel-agent.env
+ExecStart=/usr/bin/beszel-agent
+Restart=on-failure
+RestartSec=30
+StateDirectory=beszel-agent
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

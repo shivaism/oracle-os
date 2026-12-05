@@ -66,6 +66,7 @@ PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_
     bash "$script"
 grep -q 'udp dport 47123 accept' "$NFT_OUT" || fail "missing CLIENT_PORT accept rule"
 grep -q 'udp dport 47124 accept' "$NFT_OUT" || fail "missing TUNNEL_PORT accept rule"
+grep -q 'iifname "wg-home" tcp dport 45876 accept' "$NFT_OUT" || fail "missing beszel-agent wg-home input rule"
 grep -q 'iifname "wg-clients" oifname "wg-home" ip daddr 203.0.113.10 tcp dport 443 accept' "$NFT_OUT" \
     || fail "missing route without source"
 grep -q 'iifname "wg-clients" oifname "wg-home" ip saddr 192.0.2.10 ip daddr 203.0.113.1 udp dport 53 accept' "$NFT_OUT" \

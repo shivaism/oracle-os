@@ -83,7 +83,7 @@ for m in /var /boot /var/srv/state; do
     fi
 done
 
-# 3. CrowdSec and its firewall bouncer.
+# 3. CrowdSec, its firewall bouncer, beszel-agent (when provisioned), and wg-home handshakes.
 for svc in crowdsec crowdsec-firewall-bouncer; do
     if systemctl is-active --quiet "$svc"; then
         clear "svc-$svc"
@@ -91,6 +91,33 @@ for svc in crowdsec crowdsec-firewall-bouncer; do
         notify "svc-$svc" "VM: $svc not running" "$svc is not active" || true
     fi
 done
+if [ -r "${VM_HEALTH_BESZEL_ENV:-/etc/beszel-agent/beszel-agent.env}" ]; then
+    if systemctl is-active --quiet beszel-agent; then
+        clear "svc-beszel-agent"
+    else
+        notify "svc-beszel-agent" "VM: beszel-agent not running" "beszel-agent is not active" || true
+    fi
+fi
+if [ -r "${VM_HEALTH_WG_HOME_CONF:-/etc/wireguard/wg-home.conf}" ]; then
+    if ! wg_home_out="$(wg show wg-home latest-handshakes 2>/dev/null)"; then
+        notify "wg-home-down" "VM: wg-home is not up" "wg-home interface is down" || true
+    else
+        clear "wg-home-down"
+        max_hs="$(printf '%s\n' "$wg_home_out" | awk 'NF >= 2 && ($2 + 0) > m { m = $2 + 0 } END { print m + 0 }')"
+        if [ "$max_hs" -eq 0 ]; then
+            uptime_s="$(awk '{print int($1)}' "${VM_HEALTH_UPTIME:-/proc/uptime}" 2>/dev/null || echo 0)"
+            if [ "$uptime_s" -ge 300 ]; then
+                notify "wg-home-stale" "VM: wg-home handshake stale" "wg-home has no peer handshake since boot" || true
+            else
+                clear "wg-home-stale"
+            fi
+        elif [ $((now - max_hs)) -gt 600 ]; then
+            notify "wg-home-stale" "VM: wg-home handshake stale" "wg-home last handshake was $(((now - max_hs) / 60))m ago" || true
+        else
+            clear "wg-home-stale"
+        fi
+    fi
+fi
 
 # 4. The daily jobs. Installed timers must be enabled and have fired within 26 hours.
 for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror.timer vm-backup-stage.timer; do

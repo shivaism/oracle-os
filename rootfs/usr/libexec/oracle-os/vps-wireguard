@@ -97,6 +97,7 @@ trap 'rm -f "$tmp_nft"' EXIT
     printf '        tcp dport 22 accept\n'
     printf '        udp dport %s accept\n' "$CLIENT_PORT"
     printf '        udp dport %s accept\n' "$TUNNEL_PORT"
+    printf '        iifname "wg-home" tcp dport 45876 accept\n'
     printf '    }\n\n'
     printf '    chain forward {\n'
     printf '        type filter hook forward priority filter; policy drop;\n'

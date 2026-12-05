@@ -90,6 +90,14 @@ jobs:
             fi
           } >> "$GITHUB_ENV"
 
+      - name: Resolve the newest beszel release at least 7 days old
+        id: beszel-version
+        env:
+          RELEASE_REPO: henrygd/beszel
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -98,6 +106,8 @@ jobs:
         with:
           context: .
           file: ./Containerfile
+          build-args: |
+            BESZEL_VERSION=${{ steps.beszel-version.outputs.version }}
           load: true
           push: false
           tags: oracle-os:candidate

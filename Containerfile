@@ -54,6 +54,26 @@ RUN set -eux; \
     && rm -rf /var/lib/crowdsec /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos \
         /var/log/dnf5.log /var/log/crowdsec* /var/cache/ldconfig/aux-cache
 
+# Beszel agent: host metrics collector polled by the homelab Beszel hub over wg-home.
+# Uses the 7-day-cooled release passed by build.yml (defaulting to the current cooled tag
+# for local builds) and verifies the archive against the release checksum file.
+ARG BESZEL_VERSION=v0.21.2
+RUN set -eux; \
+    tag="$BESZEL_VERSION"; \
+    case "$tag" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "unexpected beszel tag: $tag" >&2; exit 1 ;; esac; \
+    ver="${tag#v}"; \
+    base="https://github.com/henrygd/beszel/releases/download/${tag}"; \
+    work="$(mktemp -d)"; \
+    trap 'rm -rf "$work"' EXIT; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/checksums.txt" "${base}/beszel_${ver}_checksums.txt"; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/beszel-agent.tar.gz" "${base}/beszel-agent_linux_arm64.tar.gz"; \
+    expected="$(awk '$2 == "beszel-agent_linux_arm64.tar.gz" || $2 == "*beszel-agent_linux_arm64.tar.gz" { print $1; exit }' "$work/checksums.txt")"; \
+    [ -n "$expected" ]; \
+    printf '%s  %s\n' "$expected" "$work/beszel-agent.tar.gz" | sha256sum -c -; \
+    tar --no-same-owner --no-same-permissions -xzf "$work/beszel-agent.tar.gz" -C "$work" beszel-agent; \
+    install -m 0755 -o root -g root "$work/beszel-agent" /usr/bin/beszel-agent; \
+    echo "beszel-agent ${ver}"
+
 # Users are defined in rootfs/usr/lib/sysusers.d/oracle-os.conf and created at boot, not here.
 # Repo-managed files: SSH policy, authorised keys, units, scripts, nftables baseline, and signing policy.
 COPY rootfs/ /
@@ -103,5 +123,6 @@ RUN set -eux; \
         drive-mirror.timer \
         contacts-mirror.timer \
         gmail-mirror.timer \
+        beszel-agent.service \
     && (find /run /tmp -mindepth 1 -delete 2>/dev/null || true) \
     && bootc container lint

@@ -85,6 +85,8 @@ PATH="$work/bin:$PATH" \
     VM_HEALTH_STATE="$work/state" \
     VM_HEALTH_SEC_DIR="$work/sec" \
     VM_HEALTH_LIB="$libexec/lib.sh" \
+    VM_HEALTH_BESZEL_ENV="$work/no-beszel" \
+    VM_HEALTH_WG_HOME_CONF="$work/no-wg-home" \
     VM_HEALTH_FORCE_BOOTC=1 \
     bash "$libexec/vm-health"
 
@@ -121,8 +123,60 @@ PATH="$work/bin:$PATH" \
     VM_HEALTH_SEC_DIR="$work/sec" \
     VM_HEALTH_LIB="$libexec/lib.sh" \
     VM_HEALTH_UPTIME="$work/uptime" \
+    VM_HEALTH_BESZEL_ENV="$work/no-beszel" \
+    VM_HEALTH_WG_HOME_CONF="$work/no-wg-home" \
     VM_HEALTH_FORCE_BOOTC=1 \
     bash "$libexec/vm-health"
 grep -q 'Subject: VM: restic-copy.timer has not run in over 26 hours' "$MAIL_LOG" || fail "missing never-triggered timer alert"
+
+# Provisioned beszel-agent inactive alerts, wg-home skips boot grace (<300s), and stale wg-home (>600s) alerts.
+printf 'KEY="ssh-ed25519 dummy"\n' > "$work/beszel.env"
+printf '[Interface]\n' > "$work/wg-home.conf"
+cat > "$work/bin/systemctl" <<'EOF'
+#!/bin/bash
+case "$1" in
+    --failed) exit 0 ;;
+    is-active) case "$*" in *beszel-agent*) exit 3 ;; *) exit 0 ;; esac ;;
+    is-enabled) echo "not-found" ;;
+esac
+EOF
+cat > "$work/bin/wg" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "show" ] && [ "${2:-}" = "wg-home" ]; then
+    printf 'peerpub\t%s\n' "${WG_HOME_HS:-0}"
+    exit 0
+fi
+exit 1
+EOF
+chmod +x "$work/bin/systemctl" "$work/bin/wg"
+
+echo "120.0 0.0" > "$work/uptime"
+: > "$MAIL_LOG"
+PATH="$work/bin:$PATH" \
+    VM_HEALTH_CONF="$work/conf" \
+    VM_HEALTH_STATE="$work/state" \
+    VM_HEALTH_SEC_DIR="$work/sec" \
+    VM_HEALTH_LIB="$libexec/lib.sh" \
+    VM_HEALTH_UPTIME="$work/uptime" \
+    VM_HEALTH_BESZEL_ENV="$work/beszel.env" \
+    VM_HEALTH_WG_HOME_CONF="$work/wg-home.conf" \
+    VM_HEALTH_FORCE_BOOTC=1 \
+    bash "$libexec/vm-health"
+grep -q 'Subject: VM: beszel-agent not running' "$MAIL_LOG" || fail "missing beszel-agent alert"
+! grep -q 'Subject: VM: wg-home' "$MAIL_LOG" || fail "wg-home alerted during boot grace (<300s)"
+
+: > "$MAIL_LOG"
+WG_HOME_HS="$(( $(date +%s) - 900 ))" \
+    PATH="$work/bin:$PATH" \
+    VM_HEALTH_CONF="$work/conf" \
+    VM_HEALTH_STATE="$work/state" \
+    VM_HEALTH_SEC_DIR="$work/sec" \
+    VM_HEALTH_LIB="$libexec/lib.sh" \
+    VM_HEALTH_UPTIME="$work/uptime" \
+    VM_HEALTH_BESZEL_ENV="$work/beszel.env" \
+    VM_HEALTH_WG_HOME_CONF="$work/wg-home.conf" \
+    VM_HEALTH_FORCE_BOOTC=1 \
+    bash "$libexec/vm-health"
+grep -q 'Subject: VM: wg-home handshake stale' "$MAIL_LOG" || fail "missing stale wg-home handshake alert"
 
 echo "PASS: vm-health alerts, greenboot, security summary, and heartbeat checks"
