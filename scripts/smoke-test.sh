@@ -109,7 +109,6 @@ check_scripts() {
     test "$(readlink /usr/bin/oracle-upgrade)" = /usr/libexec/oracle-os/oracle-upgrade
     test "$(readlink /usr/bin/vps-wireguard)" = /usr/libexec/oracle-os/vps-wireguard
     test "$(readlink /usr/bin/vm-health)" = /usr/libexec/oracle-os/vm-health
-    test "$(readlink /usr/bin/oracle-state-rollback)" = /usr/libexec/oracle-os/oracle-state-rollback
 }
 check "shipped scripts" check_scripts
 

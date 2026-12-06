@@ -100,7 +100,6 @@ RUN set -eux; \
     && ln -sf /usr/libexec/oracle-os/oracle-upgrade /usr/bin/oracle-upgrade \
     && ln -sf /usr/libexec/oracle-os/vps-wireguard /usr/bin/vps-wireguard \
     && ln -sf /usr/libexec/oracle-os/vm-health /usr/bin/vm-health \
-    && ln -sf /usr/libexec/oracle-os/oracle-state-rollback /usr/bin/oracle-state-rollback \
     && systemctl enable \
         sshd.service \
         chronyd.service \

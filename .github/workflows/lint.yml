@@ -89,11 +89,10 @@ jobs:
         # lock shared, and fails cleanly when there is nothing to stream.
         run: scripts/test-backup-stream.sh
 
-      - name: Greenboot hook, signature-enforcement, and state rollback tests
+      - name: Greenboot hook and signature-enforcement tests
         run: |
           scripts/test-greenboot.sh
           scripts/test-sigpolicy.sh
-          scripts/test-state-rollback.sh
           scripts/test-resolve-release-version.sh
 
       - name: README and secret hygiene check

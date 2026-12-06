@@ -214,17 +214,6 @@ sudo oracle-upgrade --retry-failed
 2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}` and `/etc/beszel-agent/beszel-agent.env`.
 3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R vpn.shiva.co` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
-### Rolling Back to Ubuntu After a Cutover
-
-`oracle-state-dirs.service` moved the state directories to the pinned Fedora UIDs (`911–913`), and the stopped Ubuntu VM expects its own (`995:988`, `994:985`, `993:984`). On Fedora, before detaching the volume:
-
-```bash
-sudo oracle-state-rollback            # dry run: shows what would change
-sudo oracle-state-rollback --apply    # stops WireGuard and the mirrors, restores the Ubuntu owners
-```
-
-Then detach `state`, move the Reserved Public IP back to the Ubuntu instance, and start it. `network.env` is never edited by the cutover, so nothing else needs reverting. If Fedora is unreachable, attach the volume to any Linux host and run the same `chown -R` commands by hand (or set `ORACLE_STATE_ROOT` to the mount point). Starting a stopped A1 instance depends on host capacity, so treat the Start as best effort.
-
 ---
 
 ## Network
