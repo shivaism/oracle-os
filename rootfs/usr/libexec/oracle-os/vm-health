@@ -155,7 +155,6 @@ else
 fi
 
 # 5. Bootc / greenboot status (rollback marker, expected upgrade, stuck staged update, stale build).
-booted=""
 if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
     if [ -f "$state/greenboot-failed" ]; then
         if notify "alert-greenboot-failed" "VM: boot failed greenboot checks" "$(cat "$state/greenboot-failed")"; then
@@ -281,13 +280,8 @@ write_security_summary() {
 
     install -d -m 0755 "$sec_dir"
     tmp_sec="$sec_dir/security.txt.tmp"
-    {
-        printf '%s\n%s\n%s\n✅ oracle crowdsec SSH bans: %s\n' \
-            "$wg_line" "$ssh_line" "$block_line" "$cs_bans"
-        if [ -n "$booted" ]; then
-            printf '✅ oracle OS image: %s\n' "${booted:0:19}"
-        fi
-    } > "$tmp_sec"
+    printf '%s\n%s\n%s\n✅ oracle crowdsec SSH bans: %s\n' \
+        "$wg_line" "$ssh_line" "$block_line" "$cs_bans" > "$tmp_sec"
     chmod 0644 "$tmp_sec"
     mv -f "$tmp_sec" "$sec_dir/security.txt"
 }
