@@ -78,6 +78,29 @@ grep -q 'log prefix "\[VPS BLOCK\] "' "$NFT_OUT" || fail "missing [VPS BLOCK] lo
 [ -L "$work/etc/wg-clients.conf" ] || fail "missing wg-clients.conf symlink"
 [ -L "$work/etc/wg-home.conf" ] || fail "missing wg-home.conf symlink"
 
+grep -q '^        iifname { "wg-home", "wg-clients" } tcp dport 22 accept$' "$NFT_OUT" || fail "missing tunnel SSH rule"
+grep -q '^        tcp dport 22 accept$' "$NFT_OUT" || fail "SSH is not open by default"
+
+# 1b. SSH_ALLOW_FROM restricts public SSH; "none" removes it; garbage fails.
+run_wg() {
+    PATH="$work/bin:$PATH" LIVE_NIC=enp0s6 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \
+        ORACLE_WG_SKIP_MOUNTPOINT=1 ORACLE_WG_NO_SYSCTL=1 ORACLE_WG_NO_SYSTEMCTL=1 bash "$script"
+}
+cp "$work/state/network.env" "$work/network.env.orig"
+printf 'SSH_ALLOW_FROM="203.0.113.7 198.51.100.0/24"\n' >> "$work/state/network.env"
+run_wg 2>/dev/null
+grep -q 'ip saddr { 203.0.113.7, 198.51.100.0/24 } tcp dport 22 accept' "$NFT_OUT" || fail "missing restricted SSH rule"
+grep -q '^        tcp dport 22 accept$' "$NFT_OUT" && fail "SSH still open to everyone"
+grep -q 'iifname { "wg-home", "wg-clients" } tcp dport 22 accept' "$NFT_OUT" || fail "tunnel SSH lost when restricted"
+cp "$work/network.env.orig" "$work/state/network.env"; printf 'SSH_ALLOW_FROM=none\n' >> "$work/state/network.env"
+run_wg 2>/dev/null
+grep -q 'tcp dport 22' "$NFT_OUT" || fail "tunnel SSH missing with none"
+grep -q '^        tcp dport 22 accept$' "$NFT_OUT" && fail "public SSH not removed by none"
+grep -q 'ip saddr {.*tcp dport 22' "$NFT_OUT" && fail "none rendered a source rule"
+cp "$work/network.env.orig" "$work/state/network.env"; printf 'SSH_ALLOW_FROM="not-an-ip"\n' >> "$work/state/network.env"
+if run_wg 2>/dev/null; then fail "invalid SSH_ALLOW_FROM was accepted"; fi
+cp "$work/network.env.orig" "$work/state/network.env"
+
 # 2. Fallback to default-route NIC when configured EGRESS_IFACE is absent.
 : > "$LOGGER_OUT"
 PATH="$work/bin:$PATH" LIVE_NIC=none DEFAULT_NIC=enp0s3 ORACLE_STATE_DIR="$work/state" ORACLE_WG_ETC="$work/etc" ORACLE_WG_OK_FILE="$work/ok" \

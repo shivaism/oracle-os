@@ -28,6 +28,21 @@ is_addr_or_cidr() {
 is_port "$CLIENT_PORT" || { echo "invalid CLIENT_PORT: ${CLIENT_PORT:-}" >&2; exit 1; }
 is_port "$TUNNEL_PORT" || { echo "invalid TUNNEL_PORT: ${TUNNEL_PORT:-}" >&2; exit 1; }
 
+# Optional SSH_ALLOW_FROM: space-separated addresses or CIDRs allowed to reach public SSH, or
+# "none" for tunnels only. Unset keeps SSH open to everyone. SSH over wg-home and wg-clients is
+# always accepted: the homelab's backup and status accounts connect over wg-home.
+ssh_sources=""
+case "${SSH_ALLOW_FROM:-}" in
+    '') ;;
+    none) ssh_sources="none" ;;
+    *)
+        for src in $SSH_ALLOW_FROM; do
+            is_addr_or_cidr "$src" || { echo "invalid SSH_ALLOW_FROM entry: $src" >&2; exit 1; }
+            ssh_sources="${ssh_sources:+$ssh_sources, }$src"
+        done
+        ;;
+esac
+
 umask 077
 install -d -m 0700 "$state" "$wg_etc"
 
@@ -94,7 +109,12 @@ trap 'rm -f "$tmp_nft"' EXIT
     printf '        iifname "lo" accept\n'
     printf '        ip protocol icmp accept\n'
     printf '        ip6 nexthdr ipv6-icmp accept\n'
-    printf '        tcp dport 22 accept\n'
+    printf '        iifname { "wg-home", "wg-clients" } tcp dport 22 accept\n'
+    case "$ssh_sources" in
+        '') printf '        tcp dport 22 accept\n' ;;
+        none) ;;
+        *) printf '        ip saddr { %s } tcp dport 22 accept\n' "$ssh_sources" ;;
+    esac
     printf '        udp dport %s accept\n' "$CLIENT_PORT"
     printf '        udp dport %s accept\n' "$TUNNEL_PORT"
     printf '        iifname "wg-home" tcp dport 45876 accept\n'

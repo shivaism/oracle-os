@@ -73,6 +73,9 @@ jobs:
       - name: WireGuard nftables tests
         run: scripts/test-wireguard.sh
 
+      - name: Restic copy verification test
+        run: scripts/test-restic-copy.sh
+
       - name: Upgrade script tests
         run: scripts/test-upgrade.sh
 
