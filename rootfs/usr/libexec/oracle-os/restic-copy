@@ -8,9 +8,9 @@
 # source, before it touches the copy.
 set -euo pipefail
 
-src="homelab-oracle:Backups"
-dest=/var/srv/state/restic-copy
-trash=/var/srv/state/restic-copy-deleted
+src="${RESTIC_COPY_SRC:-homelab-oracle:Backups}"
+dest="${RESTIC_COPY_DEST:-/var/srv/state/restic-copy}"
+trash="${RESTIC_COPY_TRASH:-/var/srv/state/restic-copy-deleted}"
 # rclone saves refreshed Drive tokens back to its config, and the credential is read-only, so
 # work on a copy in /run (tmpfs), which systemd wipes when the job ends.
 config="$RUNTIME_DIRECTORY/rclone.conf"
@@ -28,6 +28,31 @@ rclone sync "$src" "$dest" \
 # weekly; a failed sync already fails the job, and this is the belt-and-braces layer.
 if [ "$(date -u +%u)" = 7 ]; then
     rclone check "$src" "$dest" --config "$config" --one-way --fast-list --log-level NOTICE
+fi
+
+# Restic names every pack, index and snapshot file after the SHA-256 of its content, so the
+# copy can be verified here without the repository password: a file whose hash differs from its
+# name is damaged. This catches rot that arrived with the data, which rclone check can't (it
+# only compares against the source). keys/ and config are not content-addressed. Weekly, as it
+# reads the whole copy from disk.
+if [ "${RESTIC_COPY_VERIFY:-$(date -u +%u)}" = 7 ]; then
+    bad=0
+    for d in data index snapshots; do
+        [ -d "$dest/$d" ] || continue
+        while IFS= read -r f; do
+            name="${f##*/}"
+            sum="$(sha256sum "$f" | cut -d' ' -f1)"
+            if [ "$sum" != "$name" ]; then
+                echo "restic-copy: CORRUPT $d/$name (content hash $sum)" >&2
+                bad=$((bad + 1))
+            fi
+        done < <(find "$dest/$d" -type f)
+    done
+    if [ "$bad" -gt 0 ]; then
+        echo "restic-copy: $bad damaged file(s) in the copy" >&2
+        exit 1
+    fi
+    echo "restic-copy: pack hashes verified"
 fi
 
 # Drop trash older than 30 days. A failing prune must fail the job: silent accumulation

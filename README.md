@@ -29,6 +29,8 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
 | Block storage | 200 GB across all volumes | Boot volume (`50 GB`) + `state` volume (`50 GB`) |
 | Outbound data | 10 TB per month | Mostly inbound restic sync and low-volume mirrors |
 
+The tenancy is upgraded to **Pay As You Go**. Nothing is billed while the VM stays inside the limits above, but the upgrade matters for this workload: Oracle's policy lets it reclaim *idle* Always Free compute instances (sustained low CPU, network and, on A1, memory use), and this VM is mostly idle between hourly checks and nightly jobs. A Pay As You Go account is not subject to that reclamation, so the instance is not at risk from the idle rule; check Oracle's current Always Free documentation if the wording of that policy changes. A cost budget alert (OCI *Billing → Budgets*, set at 1 USD) is the guard against accidentally exceeding the free limits, and stay inside the table: a second A1 instance, a larger boot volume, or extra block volumes are the usual ways to start paying.
+
 ### Repository Layout
 
 | Path | Purpose |
@@ -99,7 +101,7 @@ If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced
 
 ### Restic Copy
 
-`restic-copy` (`restic-copy.timer`, daily `03:00 UTC`) pulls the raw encrypted restic repository from Backup Account's Drive into `/var/srv/state/restic-copy` (holding only ciphertext, never the restic password). Deleted files move to `/var/srv/state/restic-copy-deleted` for 30 days.
+`restic-copy` (`restic-copy.timer`, daily `03:00 UTC`) pulls the raw encrypted restic repository from Backup Account's Drive into `/var/srv/state/restic-copy` (holding only ciphertext, never the restic password). Deleted files move to `/var/srv/state/restic-copy-deleted` for 30 days. On Sundays it also verifies the copy without the password: restic names every pack, index and snapshot file after the SHA-256 of its content, so a file whose hash differs from its name is damaged, and the job fails naming it (`rclone check` alone only compares against the source, so it can't see rot that was already in the source).
 
 ### Account Mirrors
 
@@ -241,3 +243,5 @@ EGRESS_IFACE=<egress-interface>
 ```
 
 Each line in `/var/srv/state/wireguard/routes` has the form `<destination> <port> <proto> [source]`. After editing `routes` or `network.env`, run `sudo vps-wireguard`.
+
+Public SSH (`22/tcp`) is open by default. With a home IP that changes, an allow-list of it isn't practical: leave it open (CrowdSec bans brute-force sources) and rely on key-only auth, or use `none` and reach the VM through the tunnel or the OCI console. Add `SSH_ALLOW_FROM="<address-or-cidr> ..."` to `network.env` to accept it only from those sources, or `SSH_ALLOW_FROM=none` to drop public SSH entirely. SSH over `wg-home` and `wg-clients` is always accepted, because the homelab's `homelab-status` and `homelab-backup` accounts connect over `wg-home`. This is the host layer only: also narrow port 22 in the OCI security list or network security group (a console change, not made by this repo), and keep a second way in (the tunnel or the OCI console) before using `none`.
