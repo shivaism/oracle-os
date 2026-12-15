@@ -14,7 +14,12 @@ version_tag="${3:?version tag required}"
 channel_tag="${4:-}"
 
 docker tag "$local_ref" "$image:$version_tag"
-push_output="$(docker push "$image:$version_tag" 2>&1)"
+# Capture the output without letting set -e hide it: a failed push must print the registry error.
+if ! push_output="$(docker push "$image:$version_tag" 2>&1)"; then
+    echo "$push_output" >&2
+    echo "docker push $image:$version_tag failed" >&2
+    exit 1
+fi
 echo "$push_output"
 
 # The registry is the source of truth for the digest. Parsing the push output is the fallback.
