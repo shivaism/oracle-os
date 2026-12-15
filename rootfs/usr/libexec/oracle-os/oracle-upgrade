@@ -9,6 +9,7 @@ source "${ORACLE_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
 STATE="${ORACLE_HEALTH_STATE:-/var/lib/vm-health}"
 OSTREE_STAGED="${ORACLE_OSTREE_STAGED:-/run/ostree/staged-deployment}"
 IMAGE="${ORACLE_IMAGE:-shivaism/oracle-os}"
+MAX_RETRIES="${ORACLE_MAX_RETRIES:-3}"
 
 unattended=0
 retry_failed=0
@@ -72,10 +73,19 @@ fi
 # moves on, so one bad build does not cost a failed boot every weekly window.
 if digest_is_failed "$want"; then
     if [ "$retry_failed" = 1 ]; then
+        # Bounded automatic retry: each retry of the same digest costs a reboot and a rollback
+        # if it still fails, so stop after MAX_RETRIES and leave it for a human to look at.
+        attempts="$(retry_attempts "$want")"
+        if [ "$attempts" -ge "$MAX_RETRIES" ]; then
+            say "Not retrying $want: already retried $attempts times and it still fails greenboot."
+            say "Investigate the boot logs, then run 'sudo oracle-upgrade --retry-failed' once it is fixed."
+            exit 1
+        fi
+        record_retry_attempt "$want" $((attempts + 1))
         # The digest stays on the failed list until the greenboot green hook clears it
         # after this image boots green: a failed staging attempt below must not lose
         # the memory that this image already failed here once.
-        say "Retrying $want although it failed greenboot before (--retry-failed)."
+        say "Retrying $want although it failed greenboot before (--retry-failed, attempt $((attempts + 1)) of $MAX_RETRIES)."
     else
         say "Skipping $want: it failed greenboot on this host and was rolled back."
         say "Waiting for a newer :stable. Use --retry-failed to try it again."

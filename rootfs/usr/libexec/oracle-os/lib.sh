@@ -52,4 +52,34 @@ forget_failed_digest() {
     grep -vxF -- "$1" "$f" > "$f.tmp" || true
     cat "$f.tmp" > "$f"
     rm -f "$f.tmp"
+    # A green boot ends the retry history of that digest too.
+    if [ "$(retry_attempts "$1")" != 0 ]; then
+        rm -f "$(retry_attempts_file)"
+    fi
+}
+
+# Automatic retries of a failed digest, as "<digest> <count>". The count only applies to the
+# digest it names: a different digest starts again at zero.
+retry_attempts_file() {
+    printf '%s/retry-attempts\n' "${ORACLE_HEALTH_STATE:-/var/lib/vm-health}"
+}
+
+retry_attempts() {
+    local f digest count
+    f="$(retry_attempts_file)"
+    if [ -r "$f" ]; then
+        read -r digest count < "$f" || true
+        if [ "${digest:-}" = "${1:-}" ] && [ -n "${count:-}" ]; then
+            echo "$count"
+            return 0
+        fi
+    fi
+    echo 0
+}
+
+record_retry_attempt() {
+    local f
+    f="$(retry_attempts_file)"
+    mkdir -p "$(dirname "$f")"
+    printf '%s %s\n' "$1" "$2" > "$f.tmp" && mv "$f.tmp" "$f"
 }

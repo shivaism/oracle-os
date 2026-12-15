@@ -152,6 +152,17 @@ if PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_
 fi
 grep -qxF "$new_digest" "$work/state/failed-digests" || fail "a failed staging attempt forgot the failed digest"
 
+# 5c. Automatic retries stop at ORACLE_MAX_RETRIES: at the cap the run fails and stages nothing.
+printf '%s 3\n' "$new_digest" > "$work/state/retry-attempts"
+: > "$CALLS"
+if PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out" 2>&1; then
+    fail "retry past ORACLE_MAX_RETRIES exited zero"
+fi
+grep -q 'Not retrying' "$work/up.out" || fail "retry cap was not reported"
+[ ! -s "$CALLS" ] || fail "capped retry still ran ostree/reboot: $(cat "$CALLS")"
+
 # Restore the working bootc stub for the remaining tests.
 cat > "$work/bin/bootc" <<'EOF'
 #!/bin/bash
@@ -164,6 +175,14 @@ case "$*" in
 esac
 EOF
 chmod +x "$work/bin/bootc"
+
+# 5d. A retry under the cap counts the attempt.
+printf '%s 1\n' "$new_digest" > "$work/state/retry-attempts"
+: > "$CALLS"
+PATH="$work/bin:$PATH" MANIFEST_MODE=single BOOTED_DIGEST="$old_digest" WANT_DIGEST="$new_digest" STAGED_DIGEST="$new_digest" \
+    ORACLE_HEALTH_STATE="$work/state" ORACLE_OSTREE_STAGED="$STAGED_MARKER" \
+    bash "$libexec/oracle-upgrade" --unattended --retry-failed > "$work/up.out" || fail "retry under the cap failed"
+grep -qx "$new_digest 2" "$work/state/retry-attempts" || fail "retry attempt was not counted"
 
 # 6. Failing after remounting /boot rw remounts /boot back to ro on exit.
 #    (Clear the failed-digest list first: test 5 deliberately left the digest on it.)

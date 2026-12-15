@@ -176,7 +176,7 @@ All timer schedules are in UTC (`KST` = `UTC+9`):
 | Daily `05:00` `[14:00]` | `contacts-mirror.timer` | One-way Contacts mirror (`Main Account` -> `Mirror Account`) |
 | Daily `06:00` `[15:00]` | `gmail-mirror.timer` | One-way Gmail mirror (`Main Account` -> `Mirror Account`) |
 | Daily `16:05` `[01:05]` | `vm-backup-stage.timer` | Stages the allow-listed backup (databases dumped per-owner, manifest-verified); the homelab pulls it over `wg-home` |
-| Thu `19:00` `[04:00 Fri]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended`; reboots only when `:stable` changed (manual `oracle-upgrade` for urgent CVEs) |
+| Thu `19:00` `[04:00 Fri]` | `bootc-fetch-apply-updates.timer` | Runs `oracle-upgrade --unattended --retry-failed`; reboots only when `:stable` changed (manual `oracle-upgrade` for urgent CVEs) |
 
 ---
 
@@ -195,7 +195,7 @@ sudo bootc switch ghcr.io/shivaism/oracle-os:sha-<commit>  # pin a specific sign
 
 How the rollback counter works (upstream `greenboot` mechanics, worth knowing when reading `grub2-editenv list`): arming happens only when `ostree-finalize-staged` stops, which sets `boot_counter=$GREENBOOT_MAX_BOOT_ATTEMTS` (default 3) and `boot_success=0`; every boot that starts while `boot_success=0` decrements the counter, and grub boots the fallback (previous) deployment when it *finds* the counter at `0`/`-1`, which the next boot's `bootc rollback` turns into the permanent rollback. A green boot unsets the counter entirely. Two consequences: the number of failing boots before rollback equals the counter value as the failing sequence began, so stale counter state left between test attempts makes a rollback come one or more boots sooner than `GREENBOOT_MAX_BOOT_ATTEMPTS` suggests (observed during the rehearsal: two failing boots with the default of 3), and a green boot disarms the mechanism until the next finalize.
 
-If a new `:stable` fails greenboot and the VM rolls back, the red hook records the failed image digest in `/var/lib/vm-health/failed-digests` and `vm-health` emails an alert. `oracle-upgrade` then skips that digest until `:stable` moves on, so the next weekly window does not repeat the failed boot. To try it again anyway:
+If a new `:stable` fails greenboot and the VM rolls back, the red hook records the failed image digest in `/var/lib/vm-health/failed-digests` and `vm-health` emails an alert. `oracle-upgrade` then skips that digest until `:stable` moves on. The weekly timer retries it automatically, at most `ORACLE_MAX_RETRIES` times (default 3, counted in `/var/lib/vm-health/retry-attempts`); after that the run fails, which `vm-health` reports as a failed unit, and it stops retrying until you fix the boot or `:stable` moves. A green boot resets the count. To try it again by hand:
 
 ```bash
 sudo oracle-upgrade --retry-failed
