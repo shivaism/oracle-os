@@ -214,7 +214,7 @@ sudo oracle-upgrade --retry-failed
 
 1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
 2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}` and `/etc/beszel-agent/beszel-agent.env`.
-3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R vpn.shiva.co` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
+3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R <vm-tunnel-address>` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
 ---
 
@@ -242,6 +242,8 @@ TUNNEL_PORT=47124
 EGRESS_IFACE=<egress-interface>
 ```
 
+`wg-clients` traffic may leave through the egress interface to the internet only: the OCI metadata service (`169.254.0.0/16`), the VCN's and other private ranges, and CGNAT space are dropped first.
+
 Each line in `/var/srv/state/wireguard/routes` has the form `<destination> <port> <proto> [source]`. After editing `routes` or `network.env`, run `sudo vps-wireguard`.
 
-Public SSH (`22/tcp`) is open by default. With a home IP that changes, an allow-list of it isn't practical: leave it open (CrowdSec bans brute-force sources) and rely on key-only auth, or use `none` and reach the VM through the tunnel or the OCI console. Add `SSH_ALLOW_FROM="<address-or-cidr> ..."` to `network.env` to accept it only from those sources, or `SSH_ALLOW_FROM=none` to drop public SSH entirely. SSH over `wg-home` and `wg-clients` is always accepted, because the homelab's `homelab-status` and `homelab-backup` accounts connect over `wg-home`. This is the host layer only: also narrow port 22 in the OCI security list or network security group (a console change, not made by this repo), and keep a second way in (the tunnel or the OCI console) before using `none`.
+Public SSH (`22/tcp`) is open by default. With a home IP that changes, an allow-list of it isn't practical: leave it open (CrowdSec bans brute-force sources) and rely on key-only auth, or use `none` and reach the VM through the tunnel or the OCI console. Add `SSH_ALLOW_FROM="<address-or-cidr> ..."` to `network.env` to accept it only from those sources, or `SSH_ALLOW_FROM=none` to drop public SSH entirely. SSH over `wg-home` and `wg-clients` is always accepted, because the homelab's `homelab-status` and `homelab-backup` accounts connect over `wg-home`. Their keys carry `from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`, so they are refused from any public address even while public SSH is open: the homelab must reach both accounts at `<vm-tunnel-address>`, never the public name. All three Match blocks use `DisableForwarding yes`. This is the host layer only: also narrow port 22 in the OCI security list or network security group (a console change, not made by this repo), and keep a second way in (the tunnel or the OCI console) before using `none`.

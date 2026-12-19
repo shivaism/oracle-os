@@ -1,1 +1,1 @@
-restrict,command="/bin/cat /run/vm-health/security.txt" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOf/AcLhlaGSx5/tvbfwmcpyi3FCazKM0dRYY/UuNWVW homelab-status
+restrict,from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7",command="/bin/cat /run/vm-health/security.txt" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOf/AcLhlaGSx5/tvbfwmcpyi3FCazKM0dRYY/UuNWVW homelab-status

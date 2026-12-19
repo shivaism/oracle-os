@@ -72,6 +72,12 @@ grep -q 'iifname "wg-clients" oifname "wg-home" ip daddr 203.0.113.10 tcp dport 
 grep -q 'iifname "wg-clients" oifname "wg-home" ip saddr 192.0.2.10 ip daddr 203.0.113.1 udp dport 53 accept' "$NFT_OUT" \
     || fail "missing route with source"
 grep -q 'iifname "wg-clients" oifname "enp0s6" accept' "$NFT_OUT" || fail "missing egress forward rule"
+# Metadata service and private ranges are dropped on the egress path, before the accept.
+drop_line="$(grep -n 'iifname "wg-clients" oifname "enp0s6" ip daddr {.*169.254.0.0/16.*} drop' "$NFT_OUT" | cut -d: -f1)"
+accept_line="$(grep -n 'iifname "wg-clients" oifname "enp0s6" accept' "$NFT_OUT" | cut -d: -f1)"
+if [ -z "$drop_line" ] || [ "$drop_line" -ge "$accept_line" ]; then
+    fail "metadata/private egress drop missing or after the accept"
+fi
 grep -q 'ip saddr 192.0.2.0/24 oifname "enp0s6" masquerade' "$NFT_OUT" || fail "missing masquerade rule"
 grep -q 'iifname "wg-clients" udp dport 443 drop' "$NFT_OUT" || fail "missing quiet UDP 443 drop"
 grep -q 'log prefix "\[VPS BLOCK\] "' "$NFT_OUT" || fail "missing [VPS BLOCK] logging"

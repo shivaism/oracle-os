@@ -144,6 +144,9 @@ trap 'rm -f "$tmp_nft"' EXIT
     fi
 
     if [ -n "$egress" ]; then
+        # Internet egress only: not the OCI metadata service (169.254.169.254 serves the
+        # instance identity certificate and key), the VCN's private range, or CGNAT space.
+        printf '        iifname "wg-clients" oifname "%s" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop\n' "$egress"
         printf '        iifname "wg-clients" oifname "%s" accept\n' "$egress"
     fi
     printf '        iifname "wg-clients" udp dport 443 drop\n'
