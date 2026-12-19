@@ -36,11 +36,12 @@ tag="$(printf '%s' "$json" | jq -r --argjson cutoff "$cutoff" '
     [ .[]
       | select((.draft // false) | not)
       | select((.prerelease // false) | not)
-      | select((.published_at // "") != "")
-      | select((.published_at | fromdateiso8601) <= $cutoff)
+      | ((.published_at // "") | try fromdateiso8601 catch null) as $pub
+      | select($pub != null and $pub <= $cutoff)
       | .tag_name
       | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) ]
-    | first // empty')" || die "could not parse the releases feed"
+    | sort_by(ltrimstr("v") | split(".") | map(tonumber))
+    | last // empty')" || die "could not parse the releases feed"
 
 [ -n "$tag" ] || die "no stable $repo release at least ${min_age_days}d old"
 

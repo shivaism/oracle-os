@@ -27,7 +27,7 @@ jobs:
         env:
           RELEASE_REPO: sigstore/cosign
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MIN_AGE_DAYS: "0"
+          RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
       - name: Install cosign
@@ -41,7 +41,7 @@ jobs:
         run: |
           # Pin the digest whose signature was verified: if :stable moves between this step
           # and the build, the seed must still be the image that was checked.
-          digest="$(cosign verify --key rootfs/etc/containers/oracle-image-signing.pub \
+          digest="$(cosign verify --new-bundle-format=false --key rootfs/etc/containers/oracle-image-signing.pub \
             "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/oracle-os:${TAG}" \
             | jq -re '.[0].critical.image."docker-manifest-digest"')"
           echo "verified digest: $digest"

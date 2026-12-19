@@ -37,7 +37,7 @@ jobs:
         env:
           RELEASE_REPO: sigstore/cosign
           GH_TOKEN: ${{ github.token }}
-          RELEASE_MIN_AGE_DAYS: "0"
+          RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
       - name: Install cosign
@@ -75,6 +75,7 @@ jobs:
         run: |
           printf 'FROM scratch\nLABEL org.oracle-os.compat-test=1\n' | docker build -t oracle-os:labelled -
           COSIGN_PRIVATE_KEY="$(cat "$KEYS/cosign.key")" \
+            COSIGN_PUBLIC_KEY="$KEYS/cosign.pub" \
             scripts/publish-image.sh oracle-os:labelled localhost:5000/test/oracle-os sha-compat
           COSIGN_ALLOW_HTTP_REGISTRY=1 \
             scripts/promote-image.sh localhost:5000/test/oracle-os sha-compat stable "$KEYS/cosign.pub"

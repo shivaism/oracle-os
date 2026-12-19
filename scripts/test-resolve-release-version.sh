@@ -53,4 +53,16 @@ if env -u RELEASE_REPO "$script" >/dev/null 2>&1; then
     fail "resolver succeeded without RELEASE_REPO"
 fi
 
+# 7. Out-of-order backport + malformed published_at do not cause downgrade or jq crash.
+cat > "$work/backport.json" <<'JSON'
+[
+  {"tag_name": "v2.6.9", "draft": false, "prerelease": false, "published_at": "2026-11-21T12:00:00Z"},
+  {"tag_name": "v3.9.9", "draft": false, "prerelease": false, "published_at": "not-a-date"},
+  {"tag_name": "v3.1.3", "draft": false, "prerelease": false, "published_at": "2026-11-20T12:00:00Z"}
+]
+JSON
+got="$(RELEASE_RELEASES_URL="file://$work/backport.json" GITHUB_OUTPUT='' "$script")" \
+    || fail "resolver failed on out-of-order backport feed"
+[ "$got" = "v3.1.3" ] || fail "expected highest semver v3.1.3 over backport v2.6.9, got '$got'"
+
 echo "PASS: resolve-release-version picks the newest mature stable release"

@@ -17,7 +17,7 @@ case "$digest" in
     *) echo "could not read the digest of $image:$version_tag" >&2; exit 1 ;;
 esac
 
-cosign verify --key "$pubkey" "$image@$digest" >/dev/null
+cosign verify --new-bundle-format=false --key "$pubkey" "$image@$digest" >/dev/null
 # skopeo copies the manifest byte for byte, so the digest and its signature are unchanged.
 # (docker buildx imagetools create wraps a single image in a new, unsigned index.)
 # --authfile: the CI job also runs "sudo podman login", which leaves a root-owned auth file at
@@ -30,7 +30,7 @@ if [ "$channel_digest" != "$digest" ]; then
     echo ":$channel_tag is $channel_digest, not the verified $digest" >&2
     exit 1
 fi
-cosign verify --key "$pubkey" "$image:$channel_tag" >/dev/null
+cosign verify --new-bundle-format=false --key "$pubkey" "$image:$channel_tag" >/dev/null
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "Promoted $image@$digest to :$channel_tag" >> "$GITHUB_STEP_SUMMARY"
 fi
