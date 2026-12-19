@@ -17,6 +17,12 @@ Environment=FILESYSTEM=/var
 Environment=EXTRA_FILESYSTEMS=/var/srv/state
 EnvironmentFile=/etc/beszel-agent/beszel-agent.env
 ExecStart=/usr/bin/beszel-agent
+# A third-party network-facing binary, so not root: a throwaway user with no capabilities,
+# in the journal group for the log view. Unit status comes over D-Bus without privilege.
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+CapabilityBoundingSet=
+PrivateDevices=yes
 Restart=on-failure
 RestartSec=30
 StateDirectory=beszel-agent
