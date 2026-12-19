@@ -1,15 +1,14 @@
 [Unit]
 Description=Hourly health check for the VM, with alerts and a heartbeat
 # Also run once at boot: /run is tmpfs, so security.txt would otherwise be missing for up
-# to an hour after a reboot. Order after the tunnels and the CrowdSec units themselves —
-# the init unit is skipped on every boot but the seed's first, so ordering against it
-# alone let the boot-time run race CrowdSec's startup and alert on inactive units.
-After=oracle-crowdsec-init.service crowdsec.service crowdsec-firewall-bouncer.service vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service beszel-agent.service
+# to an hour after a reboot. Order after the tunnels and beszel-agent so the boot-time run
+# does not race startup and alert on inactive units.
+After=vps-wireguard.service wg-quick@wg-clients.service wg-quick@wg-home.service beszel-agent.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/oracle-os/vm-health
-# Two 7-day journal scans, wg, cscli and the heartbeat can take minutes together; the
+# Two 7-day journal scans, wg and the heartbeat can take minutes together; the
 # 90s default would kill a slow run exactly when the network is degraded.
 TimeoutStartSec=300
 # logger and systemctl use AF_UNIX; curl and msmtp use AF_INET; wg uses AF_NETLINK.

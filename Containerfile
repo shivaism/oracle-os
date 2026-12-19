@@ -5,24 +5,8 @@ FROM quay.io/fedora/fedora-bootc:latest
 
 ENV PYTHONDONTWRITEBYTECODE=1
 
-# Configure CrowdSec's official signed RPM repository (EL9 aarch64 builds work on Fedora).
-RUN set -eux; \
-    cat <<'EOF' > /etc/yum.repos.d/crowdsec.repo
-[crowdsec_crowdsec]
-name=crowdsec_crowdsec
-baseurl=https://packagecloud.io/crowdsec/crowdsec/el/9/$basearch
-repo_gpgcheck=1
-gpgcheck=1
-enabled=1
-gpgkey=https://packagecloud.io/crowdsec/crowdsec/gpgkey
-       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg
-       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg
-sslverify=1
-metadata_expire=300
-EOF
-
 # Install packages, remove unused services, mask firewalld (nftables handles filtering),
-# wipe build-time CrowdSec /var state and local API credentials, and clean dnf caches in one layer.
+# and clean dnf caches in one layer.
 RUN set -eux; \
     dnf install -y \
         openssh-server \
@@ -45,14 +29,11 @@ RUN set -eux; \
         rclone \
         greenboot \
         greenboot-default-health-checks \
-        crowdsec \
-        crowdsec-firewall-bouncer-nftables \
     && dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy \
     && dnf clean all \
     && systemctl mask firewalld.service \
-    && printf 'url: http://127.0.0.1:8080\nlogin: ""\npassword: ""\n' > /etc/crowdsec/local_api_credentials.yaml \
-    && rm -rf /var/lib/crowdsec /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos \
-        /var/log/dnf5.log /var/log/crowdsec* /var/cache/ldconfig/aux-cache
+    && rm -rf /var/cache/libX11 /var/cache/libdnf5 /var/lib/dnf/repos \
+        /var/log/dnf5.log /var/cache/ldconfig/aux-cache
 
 # Beszel agent: host metrics collector polled by the homelab Beszel hub over wg-home.
 # Uses the 7-day-cooled release passed by build.yml (defaulting to the current cooled tag
@@ -112,9 +93,6 @@ RUN set -eux; \
         vps-wireguard.service \
         wg-quick@wg-clients.service \
         wg-quick@wg-home.service \
-        oracle-crowdsec-init.service \
-        crowdsec.service \
-        crowdsec-firewall-bouncer.service \
         vm-health.service \
         vm-health.timer \
         vm-backup-stage.timer \

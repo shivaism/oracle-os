@@ -29,7 +29,7 @@ check() {
 
 # Every tool the VM and its jobs rely on.
 for tool in sshd sudo wg wg-quick nft msmtp chronyd fish tic curl jq ip ping tar gzip \
-            restorecon python3 rclone bootc cscli beszel-agent; do
+            restorecon python3 rclone bootc beszel-agent; do
     check "tool $tool" command -v "$tool"
 done
 
@@ -130,23 +130,6 @@ check_greenboot() {
 }
 check "greenboot checks" check_greenboot
 
-# First-boot CrowdSec setup. Each assertion pins a bug found in the phase 1 rehearsal.
-check_crowdsec_init() {
-    local init=/usr/libexec/oracle-os/crowdsec-init creds=/etc/crowdsec/local_api_credentials.yaml
-    bash -n "$init"
-    # The shipped placeholder credentials must not look registered to the script's own test.
-    ! grep -qE '^login: *"?[^" ]' "$creds"
-    # The base parsers the sshd collection does not pull in.
-    grep -q 'crowdsecurity/syslog-logs' "$init"
-    grep -q 'crowdsecurity/dateparse-enrich' "$init"
-    # The unit is ordered Before= the bouncer, so the restart must not block.
-    grep -q 'restart --no-block crowdsec-firewall-bouncer.service' "$init"
-    # The flag the script uses has to exist in the installed cscli.
-    grep -q 'bouncers delete vps-firewall-bouncer --ignore-missing' "$init"
-    cscli bouncers delete --help 2>&1 | grep -q -- '--ignore-missing'
-}
-check "crowdsec first-boot init" check_crowdsec_init
-
 check_backup_stage() {
     test -x /usr/libexec/oracle-os/vm-backup-stage
     bash -n /usr/libexec/oracle-os/vm-backup-stage
@@ -163,7 +146,6 @@ check_backup_stage() {
         test -f "/etc/vm-backup.d/$conf.conf"
         grep -qE '^(db|dir)=' "/etc/vm-backup.d/$conf.conf"
     done
-    test -f /etc/crowdsec/parsers/s02-enrich/oracle-private.yaml
 }
 check "backup staging" check_backup_stage
 
@@ -192,10 +174,8 @@ check_sigpolicy_unit() {
 }
 check "sigpolicy enforcement unit" check_sigpolicy_unit
 
-# CrowdSec acquisition config, bouncer config, and masked firewalld / boot.automount.
+# Platform files and masked firewalld / boot.automount.
 check_platform() {
-    test -s /etc/crowdsec/acquis.d/sshd.yaml
-    test -f /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml
     test -f /etc/selinux/targeted/contexts/files/file_contexts.local
     test -f /usr/lib/tmpfiles.d/oracle-os.conf
     test -s /usr/share/oracle-os/mail/msmtprc.example

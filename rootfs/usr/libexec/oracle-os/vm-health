@@ -83,14 +83,7 @@ for m in /var /boot /var/srv/state; do
     fi
 done
 
-# 3. CrowdSec, its firewall bouncer, beszel-agent (when provisioned), and wg-home handshakes.
-for svc in crowdsec crowdsec-firewall-bouncer; do
-    if systemctl is-active --quiet "$svc"; then
-        clear "svc-$svc"
-    else
-        notify "svc-$svc" "VM: $svc not running" "$svc is not active" || true
-    fi
-done
+# 3. beszel-agent (when provisioned) and wg-home handshakes.
 if [ -r "${VM_HEALTH_BESZEL_ENV:-/etc/beszel-agent/beszel-agent.env}" ]; then
     if systemctl is-active --quiet beszel-agent; then
         clear "svc-beszel-agent"
@@ -219,7 +212,6 @@ write_security_summary() {
     local ssh_line="✅ oracle SSH logins: 0"
     local wg_line="✅ active VPN peers: not configured"
     local block_line="✅ oracle VPN firewall blocks: 0"
-    local cs_bans=0
 
     ssh_line="$({ journalctl -u sshd.service --since '7 days ago' --no-pager 2>/dev/null || true; } | awk '
         /Accepted publickey for / {
@@ -274,14 +266,10 @@ write_security_summary() {
             else print "✅ oracle VPN firewall blocks: 0"
         }')"
 
-    cs_bans="$(cscli alerts list --since 168h -o json 2>/dev/null | \
-        python3 -c 'import json,sys; d=json.load(sys.stdin) or []; print(len(d) if isinstance(d,list) else 0)' 2>/dev/null || echo 0)"
-    case "$cs_bans" in ''|*[!0-9]*) cs_bans=0 ;; esac
-
     install -d -m 0755 "$sec_dir"
     tmp_sec="$sec_dir/security.txt.tmp"
-    printf '%s\n%s\n%s\n✅ oracle crowdsec SSH bans: %s\n' \
-        "$wg_line" "$ssh_line" "$block_line" "$cs_bans" > "$tmp_sec"
+    printf '%s\n%s\n%s\n' \
+        "$wg_line" "$ssh_line" "$block_line" > "$tmp_sec"
     chmod 0644 "$tmp_sec"
     mv -f "$tmp_sec" "$sec_dir/security.txt"
 }

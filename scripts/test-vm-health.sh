@@ -64,10 +64,6 @@ cat > "$work/bin/wg" <<'EOF'
 #!/bin/bash
 exit 1
 EOF
-cat > "$work/bin/cscli" <<'EOF'
-#!/bin/bash
-echo '[]'
-EOF
 cat > "$work/bin/bootc" <<'EOF'
 #!/bin/bash
 printf '{"status":{"booted":{"image":{"imageDigest":"sha256:abcdef1234567890","timestamp":"%s"}}}}\n' \
@@ -100,6 +96,7 @@ grep -q 'Subject: VM: bootc origin is not signature-enforced' "$MAIL_LOG" || fai
 sec="$work/sec/security.txt"
 grep -q '✅ oracle SSH logins: 1 (shiva@198.51.100.2)' "$sec" || fail "sshd.service login summary wrong"
 grep -q '⚠️ oracle VPN firewall blocks: 1' "$sec" || fail "VPS BLOCK counting wrong (expected 1 non-443 block)"
+! grep -qi 'crowdsec' "$sec" || fail "unexpected crowdsec line in security.txt"
 ! grep -q 'oracle OS image' "$sec" || fail "unexpected booted image line in security.txt"
 [ "$(wc -l < "$sec")" -le 8 ] || fail "security.txt exceeds homelab-digest head -n 8 budget"
 grep -q 'curl -fsS -m 20 --retry 3 -K ' "$CURL_LOG" || fail "heartbeat URL passed on cmdline instead of -K"

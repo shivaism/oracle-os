@@ -29,21 +29,21 @@ Immutable Fedora `bootc` operating system for my offsite Oracle Cloud Always Fre
 | Block storage | 200 GB across all volumes | Boot volume (`50 GB`) + `state` volume (`50 GB`) |
 | Outbound data | 10 TB per month | Mostly inbound restic sync and low-volume mirrors |
 
-The tenancy is upgraded to **Pay As You Go**. Nothing is billed while the VM stays inside the limits above, but the upgrade matters for this workload: Oracle's policy lets it reclaim *idle* Always Free compute instances (sustained low CPU, network and, on A1, memory use), and this VM is mostly idle between hourly checks and nightly jobs. A Pay As You Go account is not subject to that reclamation, so the instance is not at risk from the idle rule; check Oracle's current Always Free documentation if the wording of that policy changes. A cost budget alert (OCI *Billing → Budgets*, set at 1 USD) is the guard against accidentally exceeding the free limits, and stay inside the table: a second A1 instance, a larger boot volume, or extra block volumes are the usual ways to start paying.
+The tenancy is upgraded to **Pay As You Go**. Nothing is billed while the VM stays inside the limits above, but the upgrade matters for this workload: Oracle's policy lets it reclaim *idle* Always Free compute instances (sustained low CPU, network and, on A1, memory use), and this VM is mostly idle between hourly checks and nightly jobs. A Pay As You Go account is not subject to that reclamation, so the instance is not at risk from the idle rule; check Oracle's current Always Free documentation if the wording of that policy changes. A cost budget alert (OCI *Billing → Budgets*, set at 1 USD) is the guard against accidentally exceeding the free limits, and stay inside the table: a second A1 instance, a larger boot volume, or extra block volumes are the usual ways to start paying. Keep the payment card on file current: a lapsed card on a Pay As You Go account can suspend the tenancy.
 
 ### Repository Layout
 
 | Path | Purpose |
 |---|---|
-| `Containerfile` | Base OS (`fedora-bootc:latest`), CrowdSec RPM repo, packages, Fish/terminfo copy, `bootc container lint` |
+| `Containerfile` | Base OS (`fedora-bootc:latest`), packages, Fish/terminfo copy, `bootc container lint` |
 | `rootfs/usr/lib/sysusers.d/oracle-os.conf` | Pinned UIDs (`shiva:1000`, `repo-copy:911`, `contacts-mirror:912`, `gmail-mirror:913`, `homelab-status:914`) |
-| `rootfs/usr/lib/tmpfiles.d/oracle-os.conf` | `/var/home/shiva`, `/var/lib/{vm-health,crowdsec}`, and `/etc/<job>` directories |
+| `rootfs/usr/lib/tmpfiles.d/oracle-os.conf` | `/var/home/shiva`, `/var/lib/vm-health`, and `/etc/<job>` directories |
 | `rootfs/etc/sysconfig/nftables.conf` | Baseline host firewall (`table inet vps`: SSH `22/tcp`, established/loopback/ICMP) |
 | `rootfs/etc/ssh/`, `rootfs/usr/share/oracle-os/` | `sshd` policy, authorised public keys, and `msmtprc.example` |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and `registries.d` attachment config |
 | `rootfs/etc/greenboot/` | Boot-critical health check (`50-oracle-services.sh`) and failure marker (`red.d`) |
 | `rootfs/etc/systemd/system/` | Units, timers, `var-srv-state.mount`, `oracle-state-dirs`, `vps-wireguard`, masked `boot.automount` |
-| `rootfs/usr/libexec/oracle-os/` | `lib.sh`, `oracle-state-dirs`, `vps-wireguard`, `crowdsec-init`, `oracle-upgrade`, `vm-health`, mirror jobs |
+| `rootfs/usr/libexec/oracle-os/` | `lib.sh`, `oracle-state-dirs`, `vps-wireguard`, `oracle-upgrade`, `vm-health`, mirror jobs |
 | `tools/mirror-auth` | Mac-side Google OAuth token generator for Gmail and Contacts mirrors |
 | `.github/workflows/`, `scripts/` | Lint, native `arm64` build/sign/publish, one-time `seed-qcow2` workflow, smoke and unit tests |
 
@@ -82,7 +82,6 @@ If enforcement fails, `vm-health` emails "bootc origin is not signature-enforced
   sudo nft list table inet vps
   systemctl --failed --no-legend
   sudo journalctl -b -g 'avc:.*denied'
-  sudo cscli bouncers list
   ```
 
 `ausearch` is not installed on the image (the `audit` package is not shipped), so SELinux denials are read with `journalctl -b -g 'avc:.*denied'`. Two denials are known-benign and appear on every boot: bootc's own capability probe (`invalid_context="…invalid_bootcinstall_testlabel_t…"`, six lines from `unconfined_service_t` around the greenboot `/boot` remount), and a `permissive=1` `bootupctl` read of the unlabelled `/boot/bootupd-state.json` (the domain is permissive, so the access is allowed and only logged). Any other denial is a real finding.
@@ -125,7 +124,7 @@ The first pass runs a full sync (correct on a fresh install, where Mirror Accoun
 <details>
 <summary>One-time setup: generating and encrypting credentials</summary>
 
-1. On your Mac, generate OAuth tokens with `tools/mirror-auth` (`python3 tools/mirror-auth --client client.json --scope <scope> --out <file>.json`) and standalone `rclone` configs for `drive-mirror` and `repo-copy`. Delete local plaintext files after encrypting them onto the VM.
+1. On your Mac, generate OAuth tokens with `tools/mirror-auth` (`python3 tools/mirror-auth --client client.json --scope <scope> --out <file>.json`) and standalone `rclone` configs for `drive-mirror` and `repo-copy`. Set the Google Cloud OAuth consent screen to **In production** (in **Testing** mode refresh tokens expire after 7 days). Delete local plaintext files after encrypting them onto the VM.
 2. On the VM, encrypt every token with `--with-key=host` (A1 shapes have no TPM):
    ```bash
    read -rs TOKEN && printf %s "$TOKEN" | sudo systemd-creds encrypt --with-key=host --name=a.json - /etc/gmail-mirror/a.json.cred && unset TOKEN
@@ -145,8 +144,8 @@ The first pass runs a full sync (correct on a fresh install, where Mirror Accoun
 
 ### Alerts
 
-- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `crowdsec` + `crowdsec-firewall-bouncer`, `beszel-agent` (when provisioned), `wg-home` handshake age (>10m after a 5m boot grace), enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem) and pings healthchecks.io.
-- **CrowdSec & `homelab-digest` security summary:** `crowdsec` reads `sshd.service` from `journalctl`, enforces bans via `crowdsec-firewall-bouncer-nftables`, and `vm-health` writes `/run/vm-health/security.txt` for restricted SSH user `homelab-status`.
+- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `beszel-agent` (when provisioned), `wg-home` handshake age (>10m after a 5m boot grace), enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem; note changing the Google password revokes `gmail_app_password.cred`) and pings healthchecks.io.
+- **`homelab-digest` security summary:** `vm-health` writes `/run/vm-health/security.txt` (WireGuard peers, SSH logins, VPN firewall blocks) for restricted SSH user `homelab-status`.
 - **Beszel monitoring (`beszel-agent.service`):** Polled by the `homelab-os` Beszel hub over `wg-home` on TCP `45876` (monitoring `/var`, `/var/srv/state`, systemd units, and `journalctl` logs; skipped until `/etc/beszel-agent/beszel-agent.env` carries `KEY="ssh-ed25519 ..."` from the Beszel UI).
 
 <details>
@@ -212,7 +211,7 @@ sudo oracle-upgrade --retry-failed
 
 ### Recovery
 
-1. Launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
+1. Prefer repairing or replacing the boot volume on the existing instance over terminating and recreating it: Ampere A1 capacity in `ap-chuncheon-1` is scarce, so launching a fresh instance can fail with out-of-capacity errors. If you must replace the instance, launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
 2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}` and `/etc/beszel-agent/beszel-agent.env`.
 3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R <vm-tunnel-address>` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
@@ -246,4 +245,4 @@ EGRESS_IFACE=<egress-interface>
 
 Each line in `/var/srv/state/wireguard/routes` has the form `<destination> <port> <proto> [source]`. After editing `routes` or `network.env`, run `sudo vps-wireguard`.
 
-Public SSH (`22/tcp`) is open by default. With a home IP that changes, an allow-list of it isn't practical: leave it open (CrowdSec bans brute-force sources) and rely on key-only auth, or use `none` and reach the VM through the tunnel or the OCI console. Add `SSH_ALLOW_FROM="<address-or-cidr> ..."` to `network.env` to accept it only from those sources, or `SSH_ALLOW_FROM=none` to drop public SSH entirely. SSH over `wg-home` and `wg-clients` is always accepted, because the homelab's `homelab-status` and `homelab-backup` accounts connect over `wg-home`. Their keys carry `from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`, so they are refused from any public address even while public SSH is open: the homelab must reach both accounts at `<vm-tunnel-address>`, never the public name. All three Match blocks use `DisableForwarding yes`. This is the host layer only: also narrow port 22 in the OCI security list or network security group (a console change, not made by this repo), and keep a second way in (the tunnel or the OCI console) before using `none`.
+Public SSH (`22/tcp`) is open by default. With a home IP that changes, an allow-list of it isn't practical: leave it open and rely on key-only auth, or (recommended — CrowdSec has been removed) set `SSH_ALLOW_FROM=none` and reach the VM through the tunnel or the OCI Serial Console. Before setting `SSH_ALLOW_FROM=none` or closing port 22 in OCI, run `sudo passwd shiva` on the VM and verify you can log in through the OCI Serial Console (otherwise console recovery will reject login if WireGuard breaks). Add `SSH_ALLOW_FROM="<address-or-cidr> ..."` to `network.env` to accept it only from those sources, or `SSH_ALLOW_FROM=none` to drop public SSH entirely. SSH over `wg-home` and `wg-clients` is always accepted, because the homelab's `homelab-status` and `homelab-backup` accounts connect over `wg-home`. Their keys carry `from="10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"`, so they are refused from any public address even while public SSH is open: the homelab must reach both accounts at `<vm-tunnel-address>`, never the public name. All three Match blocks use `DisableForwarding yes`. This is the host layer only: also narrow or close port 22 in the OCI security list or network security group (a console change, not made by this repo), and keep a second way in (the tunnel or the tested OCI console password) before using `none`.
