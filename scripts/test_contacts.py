@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import types
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 try:
     import google.oauth2.credentials  # noqa: F401
@@ -311,6 +311,49 @@ class SafetyTest(unittest.TestCase):
         self.assertIsNotNone(mirror.row('people/a1'))
         b.people().deleteContact.assert_not_called()
         self.assertIsNone(mirror.meta('sync_token'))
+
+    def test_incremental_refuses_deletions_over_cap_without_advancing_token(self):
+        self.db.execute("INSERT INTO meta VALUES ('sync_token', 'tok1')")
+        self.db.executemany(
+            'INSERT INTO contact VALUES (?, ?, ?)',
+            [(f'people/a{i}', f'people/b{i}', 'etag0') for i in range(3)],
+        )
+        self.db.commit()
+        a, b = self._services([
+            {'resourceName': 'people/a0', 'etag': 'e0', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/a1', 'etag': 'e1', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/a2', 'etag': 'e2', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/new', 'etag': 'en', 'names': [{'givenName': 'New'}]},
+        ], next_sync_token='tok2')
+        mirror = cm.Mirror(a, b, self.db, dry_run=False)
+        with patch.object(cm, 'MAX_SWEEP_CONTACTS', 2):
+            with self.assertRaises(RuntimeError):
+                mirror.run()
+        b.people().deleteContact.assert_not_called()
+        b.people().createContact.assert_not_called()
+        self.assertEqual(mirror.meta('sync_token'), 'tok1')
+        self.assertIsNotNone(mirror.row('people/a0'))
+
+    def test_incremental_ignores_unmirrored_deletions_and_allows_deletions_within_cap(self):
+        self.db.execute("INSERT INTO meta VALUES ('sync_token', 'tok1')")
+        self.db.executemany(
+            'INSERT INTO contact VALUES (?, ?, ?)',
+            [(f'people/a{i}', f'people/b{i}', 'etag0') for i in range(2)],
+        )
+        self.db.commit()
+        a, b = self._services([
+            {'resourceName': 'people/a0', 'etag': 'e0', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/a1', 'etag': 'e1', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/unknown1', 'etag': 'eu1', 'metadata': {'deleted': True}},
+            {'resourceName': 'people/unknown2', 'etag': 'eu2', 'metadata': {'deleted': True}},
+        ], next_sync_token='tok2')
+        mirror = cm.Mirror(a, b, self.db, dry_run=False)
+        with patch.object(cm, 'MAX_SWEEP_CONTACTS', 2):
+            self.assertTrue(mirror.run())
+        self.assertEqual(b.people().deleteContact.call_count, 2)
+        self.assertEqual(mirror.meta('sync_token'), 'tok2')
+        self.assertIsNone(mirror.row('people/a0'))
+        self.assertIsNone(mirror.row('people/a1'))
 
 
 if __name__ == '__main__':

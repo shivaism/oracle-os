@@ -157,7 +157,7 @@ class Mirror:
 
     # ---- per-message actions ----
 
-    def trash_b(self, a_id):
+    def trash_b(self, a_id, defer_trash=None):
         b_id = self.b_id_for(a_id)
         if b_id is None:
             return
@@ -167,6 +167,9 @@ class Mirror:
             self.forget(a_id)
             return
         if 'TRASH' in labels:
+            return
+        if defer_trash is not None:
+            defer_trash.append((a_id, b_id))
             return
         self.write(lambda: self.b.users().messages().trash(userId='me', id=b_id))
         self.stats['trashed'] += 1
@@ -214,7 +217,7 @@ class Mirror:
             self.write(lambda: self.b.users().messages().modify(userId='me', id=b_id, body=body))
             self.stats['relabelled'] += 1
 
-    def reconcile(self, a_id):
+    def reconcile(self, a_id, defer_trash=None):
         """Brings B's copy of one message in line with A's."""
         try:
             meta = call(lambda: self.a.users().messages().get(userId='me', id=a_id, format='minimal'))
@@ -224,12 +227,12 @@ class Mirror:
             # reversible, and it comes back if the message reappears in A.
             if err.resp.status in (400, 404):
                 log.warning('a message is no longer readable in A; its copy in B goes to Trash')
-                self.trash_b(a_id)
+                self.trash_b(a_id, defer_trash=defer_trash)
                 return
             raise
         a_labels = set(meta.get('labelIds', []))
         if a_labels & DELETED_IN_A:
-            self.trash_b(a_id)
+            self.trash_b(a_id, defer_trash=defer_trash)
             return
         b_id = self.b_id_for(a_id)
         b_labels = self.b_labels(b_id) if b_id is not None else None
@@ -247,12 +250,15 @@ class Mirror:
             return
         self.sync_labels(a_labels, b_id, b_labels)
 
-    def safe_reconcile(self, a_id):
+    def safe_reconcile(self, a_id, defer_trash=None):
         self.processed += 1
         if self.processed % 1000 == 0:
             log.info('progress: %d messages checked; %s', self.processed, self.stats)
         try:
-            self.reconcile(a_id)
+            if defer_trash is None:
+                self.reconcile(a_id)
+            else:
+                self.reconcile(a_id, defer_trash=defer_trash)
         except Exception:  # one message failing must not stop the rest; it is retried later
             self.stats['errors'] += 1
             log.exception('a message failed to sync')
@@ -407,9 +413,28 @@ class Mirror:
                     self.db.commit()
                 self.full()
             else:
+                to_trash = []
                 for a_id in changed:
-                    self.safe_reconcile(a_id)
-                self.set_meta('history', newest)
+                    self.safe_reconcile(a_id, defer_trash=to_trash)
+                if len(to_trash) > MAX_SWEEP_TRASH:
+                    self.stats['errors'] += 1
+                    self.aborted = True
+                    log.error('%d mirrored messages would be trashed in this incremental run; '
+                              'not trashing more than %d at once -- check what happened in A '
+                              'before running again', len(to_trash), MAX_SWEEP_TRASH)
+                else:
+                    for a_id, b_id in to_trash:
+                        try:
+                            self.write(lambda b=b_id: self.b.users().messages().trash(userId='me', id=b))
+                        except Exception:
+                            self.stats['errors'] += 1
+                            log.exception('a message failed to trash')
+                            if not self.dry_run:
+                                self.db.execute('INSERT OR IGNORE INTO failed VALUES (?)', (a_id,))
+                                self.db.commit()
+                        else:
+                            self.stats['trashed'] += 1
+                    self.set_meta('history', newest)
         pending = self.retry_failed()
         log.info('pass done: %s', self.stats)
         if pending:

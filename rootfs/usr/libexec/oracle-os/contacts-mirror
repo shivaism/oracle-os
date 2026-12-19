@@ -247,18 +247,27 @@ class Mirror:
             requestSyncToken=True, syncToken=token, pageToken=page))
 
     def incremental(self, token):
-        page, newest = None, None
+        changes, page, newest = {}, None, None
         while True:
             resp = self.list_connections(token, page)
             for person in resp.get('connections', []):
-                if person.get('metadata', {}).get('deleted'):
-                    self.safe(self.delete, person['resourceName'], person['resourceName'])
-                else:
-                    self.safe(self.upsert, person['resourceName'], person)
+                changes[person['resourceName']] = person
             page = resp.get('nextPageToken')
             if not page:
                 newest = resp.get('nextSyncToken')
-                return newest
+                break
+        known_deletes = [res for res, person in changes.items()
+                         if person.get('metadata', {}).get('deleted') and self.row(res) is not None]
+        if len(known_deletes) > MAX_SWEEP_CONTACTS:
+            raise RuntimeError(
+                'the incremental pass would delete %d contacts (threshold %d); refusing to apply - '
+                'investigate account A before deleting' % (len(known_deletes), MAX_SWEEP_CONTACTS))
+        for person in changes.values():
+            if person.get('metadata', {}).get('deleted'):
+                self.safe(self.delete, person['resourceName'], person['resourceName'])
+            else:
+                self.safe(self.upsert, person['resourceName'], person)
+        return newest
 
     def full(self):
         """Compares every contact in A with B, and deletes B's copies of contacts A no longer has."""

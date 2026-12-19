@@ -351,5 +351,66 @@ class CallRetryTest(unittest.TestCase):
             self.assertEqual(gm.call(lambda: MagicMock(execute=req)), 'ok')
 
 
+class IncrementalTrashCapTest(unittest.TestCase):
+    def _make_services(self, changed_ids, a_labels_by_id, b_labels_by_id):
+        a = MagicMock()
+        a.users().labels().list.return_value.execute.return_value = {'labels': []}
+        a.users().history().list.return_value.execute.return_value = {
+            'history': [{'messagesDeleted': [{'message': {'id': i}} for i in changed_ids]}],
+            'historyId': 'h2',
+        }
+
+        def a_get(userId, id, format):
+            return MagicMock(execute=MagicMock(return_value={'labelIds': a_labels_by_id[id]}))
+
+        a.users().messages().get.side_effect = a_get
+
+        b = MagicMock()
+        b.users().labels().list.return_value.execute.return_value = {'labels': []}
+
+        def b_get(userId, id, format):
+            return MagicMock(execute=MagicMock(return_value={'labelIds': b_labels_by_id[id]}))
+
+        b.users().messages().get.side_effect = b_get
+        return a, b
+
+    def _make_db(self, pairs):
+        db = sqlite3.connect(':memory:')
+        db.executescript(gm.SCHEMA)
+        db.execute("INSERT INTO meta VALUES ('history', 'h1')")
+        db.executemany('INSERT INTO msg VALUES (?, ?)', pairs)
+        db.commit()
+        return db
+
+    def test_incremental_aborts_over_cap_without_trashing_or_advancing_history(self):
+        a, b = self._make_services(
+            ['a1', 'a2', 'a3'],
+            {'a1': ['TRASH'], 'a2': ['TRASH'], 'a3': ['TRASH']},
+            {'b1': ['INBOX'], 'b2': ['INBOX'], 'b3': ['INBOX']},
+        )
+        db = self._make_db([('a1', 'b1'), ('a2', 'b2'), ('a3', 'b3')])
+        mirror = gm.Mirror(a, b, db, dry_run=False)
+        with patch.object(gm, 'MAX_SWEEP_TRASH', 2):
+            ok = mirror.run()
+        self.assertFalse(ok)
+        self.assertTrue(mirror.aborted)
+        b.users().messages().trash.assert_not_called()
+        self.assertEqual(mirror.meta('history'), 'h1')
+
+    def test_incremental_skips_already_trashed_and_trashes_within_cap(self):
+        a, b = self._make_services(
+            ['a1', 'a2', 'a3'],
+            {'a1': ['TRASH'], 'a2': ['TRASH'], 'a3': ['TRASH']},
+            {'b1': ['INBOX'], 'b2': ['INBOX'], 'b3': ['TRASH']},
+        )
+        db = self._make_db([('a1', 'b1'), ('a2', 'b2'), ('a3', 'b3')])
+        mirror = gm.Mirror(a, b, db, dry_run=False)
+        with patch.object(gm, 'MAX_SWEEP_TRASH', 2):
+            ok = mirror.run()
+        self.assertTrue(ok)
+        self.assertEqual(b.users().messages().trash.call_count, 2)
+        self.assertEqual(mirror.meta('history'), 'h2')
+
+
 if __name__ == '__main__':
     unittest.main()
