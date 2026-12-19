@@ -9,7 +9,9 @@ on:
   pull_request:
     paths:
       - "scripts/publish-image.sh"
+      - "scripts/sign-image.sh"
       - "scripts/promote-image.sh"
+      - "scripts/install-cosign.sh"
       - "scripts/resolve-release-version.sh"
       - ".github/workflows/cosign-compat.yml"
       - ".github/workflows/build.yml"
@@ -40,10 +42,8 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ steps.cosign-version.outputs.version }}
+      - name: Install cosign (checksum-verified)
+        run: scripts/install-cosign.sh "${{ steps.cosign-version.outputs.version }}"
 
       - name: Install podman
         run: |
@@ -67,16 +67,18 @@ jobs:
           cosign generate-key-pair --output-key-prefix other
           cosign version
 
-      - name: Build a tiny image and publish it signed through the real script
+      - name: Build a tiny image and publish it signed through the real scripts
+        id: push
         env:
           COSIGN_PASSWORD: ""
           COSIGN_ALLOW_HTTP_REGISTRY: "1"
           KEYS: ${{ runner.temp }}/keys
         run: |
           printf 'FROM scratch\nLABEL org.oracle-os.compat-test=1\n' | docker build -t oracle-os:labelled -
+          scripts/publish-image.sh --no-sign oracle-os:labelled localhost:5000/test/oracle-os sha-compat
+          digest="$(grep '^digest=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2)"
           COSIGN_PRIVATE_KEY="$(cat "$KEYS/cosign.key")" \
-            COSIGN_PUBLIC_KEY="$KEYS/cosign.pub" \
-            scripts/publish-image.sh oracle-os:labelled localhost:5000/test/oracle-os sha-compat
+            scripts/sign-image.sh localhost:5000/test/oracle-os "$digest" "$KEYS/cosign.pub"
           COSIGN_ALLOW_HTTP_REGISTRY=1 \
             scripts/promote-image.sh localhost:5000/test/oracle-os sha-compat stable "$KEYS/cosign.pub"
 

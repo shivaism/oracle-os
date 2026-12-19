@@ -54,6 +54,12 @@ jobs:
       contents: read
       packages: write
       actions: read
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+      image: ${{ env.IMAGE }}
+      version_tag: ${{ env.VERSION_TAG }}
+      digest: ${{ steps.push.outputs.digest }}
+      short_sha: ${{ env.SHORT_SHA }}
 
     steps:
       - name: Checkout repository
@@ -148,11 +154,9 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Decide whether to publish
         id: decide
@@ -228,32 +232,16 @@ jobs:
             echo "- Fingerprint: \`$FINGERPRINT\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Resolve the newest cosign release at least 7 days old
+      # The candidate is pushed unsigned under its version tag only. Signing and :stable
+      # promotion happen in the separate sign-and-promote job below once the boot test passes,
+      # keeping COSIGN_PRIVATE_KEY out of the build job.
+      - name: Label and push the candidate
+        id: push
         if: steps.decide.outputs.publish == 'true'
-        id: cosign-version
-        env:
-          RELEASE_REPO: sigstore/cosign
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_MIN_AGE_DAYS: "7"
-        run: scripts/resolve-release-version.sh
-
-      - name: Install cosign
-        if: steps.decide.outputs.publish == 'true'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ steps.cosign-version.outputs.version }}
-
-      # The candidate is pushed and signed under its version tag only. :stable moves after the
-      # boot test below, so an image that builds but does not boot is never what the VM follows.
-      - name: Label, push, and sign the candidate
-        if: steps.decide.outputs.publish == 'true'
-        env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: |
           printf 'FROM oracle-os:candidate\nLABEL org.oracle-os.image-fingerprint=%s\n' "$FINGERPRINT" \
             | docker build -t oracle-os:labelled -
-          scripts/publish-image.sh oracle-os:labelled "$IMAGE" "$VERSION_TAG"
+          scripts/publish-image.sh --no-sign oracle-os:labelled "$IMAGE" "$VERSION_TAG"
 
       - name: Install QEMU and podman for the boot test
         if: steps.decide.outputs.publish == 'true' && inputs.skip_boot_test != true
@@ -305,12 +293,55 @@ jobs:
           fi
           echo "skip_boot_test is force-backed; promoting without the boot test"
 
+  sign-and-promote:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    environment: signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      VERSION_TAG: ${{ needs.build.outputs.version_tag }}
+      DIGEST: ${{ needs.build.outputs.digest }}
+      SHORT_SHA: ${{ needs.build.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install skopeo for promotion
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q skopeo
+
+      - name: Resolve the newest cosign release at least 7 days old
+        id: cosign-version
+        env:
+          RELEASE_REPO: sigstore/cosign
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
+      - name: Install cosign (checksum-verified)
+        run: scripts/install-cosign.sh "${{ steps.cosign-version.outputs.version }}"
+
+      - name: Log in to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Sign the candidate digest
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+        run: scripts/sign-image.sh "$IMAGE" "$DIGEST" rootfs/etc/containers/oracle-image-signing.pub
+
       - name: Promote the candidate to :stable
-        if: steps.decide.outputs.publish == 'true'
         run: scripts/promote-image.sh "$IMAGE" "$VERSION_TAG" stable rootfs/etc/containers/oracle-image-signing.pub
 
       - name: Notify on publish
-        if: steps.decide.outputs.publish == 'true'
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |

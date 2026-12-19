@@ -30,10 +30,8 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: ${{ steps.cosign-version.outputs.version }}
+      - name: Install cosign (checksum-verified)
+        run: scripts/install-cosign.sh "${{ steps.cosign-version.outputs.version }}"
 
       - name: Verify the published image signature and pin its digest
         env:

@@ -1,7 +1,8 @@
 name: Auto-merge Dependabot PRs
 
-# Enables auto-merge on Dependabot pull requests. GitHub merges them only after the required
-# checks pass, so this relies on branch protection on main requiring the lint and build checks.
+# Enables auto-merge on Dependabot's minor and patch pull requests. GitHub merges them only
+# after the required checks pass, so this relies on branch protection on main requiring the
+# lint and build checks. Major updates are left for a manual review.
 on:
   pull_request:
 
@@ -15,7 +16,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Enable auto-merge (squash) for this pull request
+      - name: Read the update type
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Enable auto-merge (squash) for minor and patch updates
+        if: steps.metadata.outputs.update-type != 'version-update:semver-major'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
