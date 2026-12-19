@@ -13,7 +13,6 @@ RUN set -eux; \
         sudo \
         wireguard-tools \
         nftables \
-        msmtp \
         chrony \
         fish \
         ncurses \

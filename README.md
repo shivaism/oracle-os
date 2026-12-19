@@ -39,7 +39,7 @@ The tenancy is upgraded to **Pay As You Go**. Nothing is billed while the VM sta
 | `rootfs/usr/lib/sysusers.d/oracle-os.conf` | Pinned UIDs (`shiva:1000`, `repo-copy:911`, `contacts-mirror:912`, `gmail-mirror:913`, `homelab-status:914`) |
 | `rootfs/usr/lib/tmpfiles.d/oracle-os.conf` | `/var/home/shiva`, `/var/lib/vm-health`, and `/etc/<job>` directories |
 | `rootfs/etc/sysconfig/nftables.conf` | Baseline host firewall (`table inet vps`: SSH `22/tcp`, established/loopback/ICMP) |
-| `rootfs/etc/ssh/`, `rootfs/usr/share/oracle-os/` | `sshd` policy, authorised public keys, and `msmtprc.example` |
+| `rootfs/etc/ssh/`, `rootfs/usr/share/oracle-os/` | `sshd` policy and authorised public keys |
 | `rootfs/etc/containers/` | Cosign signature policy, public key, and `registries.d` attachment config |
 | `rootfs/etc/greenboot/` | Boot-critical health check (`50-oracle-services.sh`) and failure marker (`red.d`) |
 | `rootfs/etc/systemd/system/` | Units, timers, `var-srv-state.mount`, `oracle-state-dirs`, `vps-wireguard`, masked `boot.automount` |
@@ -144,22 +144,20 @@ The first pass runs a full sync (correct on a fresh install, where Mirror Accoun
 
 ### Alerts
 
-- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `beszel-agent` (when provisioned), `wg-home` handshake age (>10m after a 5m boot grace), enabled backup/mirror timers (>26h staleness), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends email via `msmtp` (once per 24h per problem; note changing the Google password revokes `gmail_app_password.cred`) and pings healthchecks.io.
+- **`vm-health.timer` (hourly):** Checks failed systemd units, `/var/srv/state` mount status, disk usage >=80% (`/var`, `/boot`, `/var/srv/state`; not `/`, which is a read-only composefs view), `beszel-agent` (when provisioned), `wg-home` handshake age (>10m after a 5m boot grace), `greenboot-failed` markers, `upgrade-expect` mismatches, staged updates unapplied >26h, and booted image age (>45d guards against GitHub's 60-day schedule auto-disable). Sends an UP ping to healthchecks.io (`vm-health`) when healthy, or POSTs the active problem list to `vm-health/fail` when anything fails.
+- **Per-job heartbeats:** The 5 nightly units (`restic-copy`, `drive-mirror`, `contacts-mirror`, `gmail-mirror`, `vm-backup-stage`) each ping their own healthchecks.io check (`vm-restic-copy`, `vm-drive-mirror`, `vm-contacts-mirror`, `vm-gmail-mirror`, `vm-backup-stage`) on success via `ExecStartPost=+`, so missed or failed jobs alert independently.
 - **`homelab-digest` security summary:** `vm-health` writes `/run/vm-health/security.txt` (WireGuard peers, SSH logins, VPN firewall blocks) for restricted SSH user `homelab-status`.
 - **Beszel monitoring (`beszel-agent.service`):** Polled by the `homelab-os` Beszel hub over `wg-home` on TCP `45876` (monitoring `/var`, `/var/srv/state`, systemd units, and `journalctl` logs; skipped until `/etc/beszel-agent/beszel-agent.env` carries `KEY="ssh-ed25519 ..."` from the Beszel UI).
 
 <details>
-<summary>One-time setup: email alerts and heartbeat</summary>
+<summary>One-time setup: healthchecks.io ping key</summary>
 
 ```bash
-read -rs APP_PASSWORD && printf %s "$APP_PASSWORD" | sudo systemd-creds encrypt --with-key=host \
-  --name=gmail_app_password - /etc/vm-health/gmail_app_password.cred && unset APP_PASSWORD
-sudo install -m 0600 /usr/share/oracle-os/mail/msmtprc.example /etc/vm-health/msmtprc
-sudoedit /etc/vm-health/msmtprc
-sudo sh -c 'umask 077; echo "<recipient>" > /etc/vm-health/alert-email'
-read -rs HC_URL && sudo sh -c 'umask 077; printf "%s\n" "$0" > /etc/vm-health/heartbeat-url' "$HC_URL"; unset HC_URL
+read -rs KEY && printf '%s\n' "$KEY" | sudo tee /etc/vm-health/healthchecks-ping-key >/dev/null && sudo chmod 0600 /etc/vm-health/healthchecks-ping-key && unset KEY
 sudo /usr/libexec/oracle-os/vm-health
 ```
+
+Checks auto-create on their first ping (`?create=1`). In healthchecks.io, set `vm-health` to **1 hour period / 30 minutes grace**, and the five `vm-*` nightly job checks to **1 day period / 2 hours grace**.
 
 </details>
 
@@ -213,7 +211,7 @@ sudo oracle-upgrade --retry-failed
 ### Recovery
 
 1. Prefer repairing or replacing the boot volume on the existing instance over terminating and recreating it: Ampere A1 capacity in `ap-chuncheon-1` is scarce, so launching a fresh instance can fail with out-of-capacity errors. If you must replace the instance, launch a fresh A1 instance from the imported `oracle-os` custom image and attach the existing `state` block volume + reserved IP (`oracle-state-dirs.service` ensures pinned `911–913` ownership and SELinux contexts automatically).
-2. Re-encrypt the 7 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/{alert-email,heartbeat-url,msmtprc}` and `/etc/beszel-agent/beszel-agent.env`.
+2. Re-encrypt the 6 `.cred` files from the source tokens/configs in Vaultwarden using the new VM's host key (`sudo systemd-creds setup` + the `systemd-creds encrypt --with-key=host --name=...` commands above; `credential.secret` is bound to `/etc/machine-id` so a backup from an older instance will be rejected), and restore `/etc/vm-health/healthchecks-ping-key` and `/etc/beszel-agent/beszel-agent.env`.
 3. On `homelab-os`, clear the old host key (`sudo ssh-keygen -R <vm-tunnel-address>` and accept the new key via `sudo ssh -o StrictHostKeyChecking=accept-new oracle-status`), and run `sudo oracle-upgrade` if `:stable` moved ahead of the seed image.
 
 ---

@@ -1,0 +1,66 @@
+#!/bin/bash
+# healthchecks-ping [--strict] <slug> [fail]: tells healthchecks.io that a VM job succeeded,
+# or POSTs a failure summary (from stdin) to <slug>/fail when "fail" is passed. Jobs call it
+# via ExecStartPost=+, and vm-health calls it with --strict on failure so one-shot markers
+# are only cleared after delivery succeeds.
+#
+# Checks are addressed by the project's ping key plus the slug, and created on the first
+# ping (?create=1). Without the host-only key file this does nothing (exits 0) unless
+# --strict is passed.
+set -uo pipefail
+
+strict=0
+if [ "${1:-}" = "--strict" ]; then
+    strict=1
+    shift
+fi
+
+slug="${1:-}"
+mode="${2:-}"
+case "$slug" in
+    ''|*[!a-z0-9_-]*)
+        echo "usage: healthchecks-ping [--strict] <slug> [fail]" >&2
+        exit 2
+        ;;
+esac
+case "$mode" in
+    ''|fail) ;;
+    *)
+        echo "usage: healthchecks-ping [--strict] <slug> [fail]" >&2
+        exit 2
+        ;;
+esac
+
+conf="${VM_HEALTH_CONF:-/etc/vm-health}"
+key_file="$conf/healthchecks-ping-key"
+if [ ! -r "$key_file" ]; then
+    exit "$strict"
+fi
+key="$(tr -d '[:space:]' < "$key_file")"
+case "$key" in
+    ''|*[!A-Za-z0-9_-]*)
+        logger -t healthchecks-ping -p user.warning -- "invalid healthchecks-ping-key"
+        exit "$strict"
+        ;;
+esac
+
+suffix=""
+[ "$mode" = "fail" ] && suffix="/fail"
+url="${ORACLE_HEALTHCHECKS_BASE:-https://hc-ping.com}/${key}/${slug}${suffix}?create=1"
+
+# Pass the URL via -K so the key never appears in the process list and stdin stays free
+# for POSTing the failure body in fail mode.
+if [ "$mode" = "fail" ]; then
+    if ! curl -fsS -m 20 --retry 3 -X POST --data-binary @- -o /dev/null \
+        -K <(printf 'url = "%s"\n' "$url"); then
+        logger -t healthchecks-ping -p user.warning -- "fail ping for $slug failed"
+        exit "$strict"
+    fi
+else
+    if ! curl -fsS -m 20 --retry 3 -o /dev/null \
+        -K <(printf 'url = "%s"\n' "$url"); then
+        logger -t healthchecks-ping -p user.warning -- "ping for $slug failed"
+        exit "$strict"
+    fi
+fi
+exit 0

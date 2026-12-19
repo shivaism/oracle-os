@@ -15,6 +15,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LoadCredentialEncrypted=a.json:/etc/gmail-mirror/a.json.cred
 LoadCredentialEncrypted=b.json:/etc/gmail-mirror/b.json.cred
 ExecStart=/usr/libexec/oracle-os/gmail-mirror
+ExecStartPost=+/usr/libexec/oracle-os/healthchecks-ping vm-gmail-mirror
 Environment=STATE_DIRECTORY=/var/srv/state/gmail-mirror
 ReadWritePaths=/var/srv/state/gmail-mirror
 TimeoutStartSec=6h

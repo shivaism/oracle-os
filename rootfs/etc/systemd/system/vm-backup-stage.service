@@ -7,6 +7,7 @@ After=oracle-state-dirs.service
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/oracle-os/vm-backup-stage
+ExecStartPost=+/usr/libexec/oracle-os/healthchecks-ping vm-backup-stage
 # runuser drops privileges to each database owner, so NoNewPrivileges must stay off;
 # everything else keeps the standard hardening.
 ProtectSystem=strict

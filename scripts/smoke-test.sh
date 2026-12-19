@@ -28,7 +28,7 @@ check() {
 }
 
 # Every tool the VM and its jobs rely on.
-for tool in sshd sudo wg wg-quick nft msmtp chronyd fish tic curl jq ip ping tar gzip \
+for tool in sshd sudo wg wg-quick nft chronyd fish tic curl jq ip ping tar gzip \
             restorecon python3 rclone bootc beszel-agent; do
     check "tool $tool" command -v "$tool"
 done
@@ -178,7 +178,6 @@ check "sigpolicy enforcement unit" check_sigpolicy_unit
 check_platform() {
     test -f /etc/selinux/targeted/contexts/files/file_contexts.local
     test -f /usr/lib/tmpfiles.d/oracle-os.conf
-    test -s /usr/share/oracle-os/mail/msmtprc.example
     test -s /usr/share/oracle-os/ssh/authorised_keys/shiva
     test -s /usr/share/oracle-os/ssh/authorised_keys/homelab-status
     test "$(readlink /etc/systemd/system/boot.automount)" = /dev/null
