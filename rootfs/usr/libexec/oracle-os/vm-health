@@ -1,167 +1,86 @@
 #!/bin/bash
-# Hourly health check for the Oracle VM. Problems go to the journal and to email, at most once
-# a day per problem, and the check sends a heartbeat on every run. Without mail or heartbeat
-# settings, it only logs.
+# Hourly health check for the Oracle VM. Problems go to the journal and are POSTed to
+# healthchecks.io (vm-health/fail); a healthy run sends an UP ping (vm-health). The five
+# nightly jobs ping their own healthchecks.io checks directly via ExecStartPost=+.
 set -uo pipefail
 
+script_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 # shellcheck source=/dev/null
-source "${VM_HEALTH_LIB:-$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh}"
+source "${VM_HEALTH_LIB:-$script_dir/lib.sh}"
 
 conf="${VM_HEALTH_CONF:-/etc/vm-health}"
 state="${VM_HEALTH_STATE:-/var/lib/vm-health}"
 sec_dir="${VM_HEALTH_SEC_DIR:-/run/vm-health}"
-msmtprc="$conf/msmtprc"
-recipient_file="$conf/alert-email"
-heartbeat_file="$conf/heartbeat-url"
+ping_bin="${VM_HEALTH_PING:-$script_dir/healthchecks-ping}"
 mkdir -p "$state"
 now="$(date +%s)"
 
-# notify <key> <title> <message>: alert at most once a day per problem. The last-sent
-# timestamp survives a recovery, so a problem that flaps (fails, recovers, fails again)
-# still waits out the 24-hour window; the .open marker tracks whether it is currently active.
-notify() {
-    local key="$1" title="$2" msg="$3" last=0
-    : > "$state/$key.open" 2>/dev/null || true
-    [ -r "$state/$key" ] && last="$(cat "$state/$key")"
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    [ $((now - last)) -lt 86400 ] && return 0
-    logger -t vm-health -p user.err -- "$title: $msg"
-    if [ -r "$msmtprc" ] && [ -r "$recipient_file" ]; then
-        local to sender
-        to="$(tr -d '[:space:]' < "$recipient_file")"
-        sender="$(awk '$1 == "from" { print $2; exit }' "$msmtprc")"
-        [ -n "$sender" ] || sender="root"
-        if [ -n "$to" ] && printf 'To: %s\nFrom: Oracle VM <%s>\nSubject: %s\n\n%s\n' "$to" "$sender" "$title" "$msg" \
-            | msmtp -C "$msmtprc" -t; then
-            echo "$now" > "$state/$key"
-            return 0
-        else
-            logger -t vm-health -p user.warning -- "could not send alert: $title"
-            return 1
-        fi
-    fi
-    return 1
+problems=()
+problem() {
+    logger -t vm-health -p user.err -- "$1"
+    problems+=("$1")
 }
 
-# clear <key>: mark the problem resolved. The last-sent timestamp is kept on purpose, so a
-# quick re-occurrence cannot bypass the once-a-day throttle.
-clear() { rm -f "$state/$1.open"; }
-
-# 1. Failed systemd units, tracked one by one so an earlier failure can't hide a new one.
-failed=()
+# 1. Failed systemd units.
 while IFS= read -r u; do
-    [ -n "$u" ] && failed+=("$u")
+    [ -n "$u" ] && problem "$u failed"
 done < <(systemctl --failed --plain --no-legend | awk '{print $1}')
-failed_list=" ${failed[*]:-} "
-for f in "$state"/unit-*; do
-    [ -e "$f" ] || continue
-    u="${f#"$state/unit-"}"
-    case "$failed_list" in *" $u "*) ;; *) rm -f "$f" ;; esac
-done
-for u in "${failed[@]:-}"; do
-    if [ -n "$u" ]; then
-        notify "unit-$u" "VM: $u failed" "$u is in a failed state" || true
-    fi
-done
 
 # 2. The state volume must be mounted, and no disk may be >=80% full.
 #    `/` is a read-only composefs image view (reports 0 bytes free by design), so check
 #    /var, which is the writable root filesystem, instead.
-if mountpoint -q /var/srv/state; then
-    clear state-unmounted
-else
-    notify state-unmounted "VM: /var/srv/state is not mounted" "/var/srv/state is not mounted" || true
+if ! mountpoint -q /var/srv/state; then
+    problem "/var/srv/state is not mounted"
 fi
 for m in /var /boot /var/srv/state; do
     [ "$m" = /var/srv/state ] && ! mountpoint -q /var/srv/state && continue
     pct="$(df --output=pcent "$m" 2>/dev/null | tail -n 1 | tr -dc '0-9')"
-    key="disk-$(echo "$m" | tr '/' '_')"
     if [ -n "$pct" ] && [ "$pct" -ge 80 ]; then
-        notify "$key" "VM: disk $m ${pct}% full" "$m is ${pct}% full" || true
-    else
-        clear "$key"
+        problem "disk $m is ${pct}% full"
     fi
 done
 
 # 3. beszel-agent (when provisioned) and wg-home handshakes.
 if [ -r "${VM_HEALTH_BESZEL_ENV:-/etc/beszel-agent/beszel-agent.env}" ]; then
-    if systemctl is-active --quiet beszel-agent; then
-        clear "svc-beszel-agent"
-    else
-        notify "svc-beszel-agent" "VM: beszel-agent not running" "beszel-agent is not active" || true
+    if ! systemctl is-active --quiet beszel-agent; then
+        problem "beszel-agent is not running"
     fi
 fi
 if [ -r "${VM_HEALTH_WG_HOME_CONF:-/etc/wireguard/wg-home.conf}" ]; then
     if ! wg_home_out="$(wg show wg-home latest-handshakes 2>/dev/null)"; then
-        notify "wg-home-down" "VM: wg-home is not up" "wg-home interface is down" || true
+        problem "wg-home interface is down"
     else
-        clear "wg-home-down"
         max_hs="$(printf '%s\n' "$wg_home_out" | awk 'NF >= 2 && ($2 + 0) > m { m = $2 + 0 } END { print m + 0 }')"
         if [ "$max_hs" -eq 0 ]; then
             uptime_s="$(awk '{print int($1)}' "${VM_HEALTH_UPTIME:-/proc/uptime}" 2>/dev/null || echo 0)"
             if [ "$uptime_s" -ge 300 ]; then
-                notify "wg-home-stale" "VM: wg-home handshake stale" "wg-home has no peer handshake since boot" || true
-            else
-                clear "wg-home-stale"
+                problem "wg-home has no peer handshake since boot"
             fi
         elif [ $((now - max_hs)) -gt 600 ]; then
-            notify "wg-home-stale" "VM: wg-home handshake stale" "wg-home last handshake was $(((now - max_hs) / 60))m ago" || true
-        else
-            clear "wg-home-stale"
+            problem "wg-home handshake stale ($(((now - max_hs) / 60))m ago)"
         fi
     fi
 fi
-
-# 4. The daily jobs. Installed timers must be enabled and have fired within 26 hours.
-for t in restic-copy.timer drive-mirror.timer contacts-mirror.timer gmail-mirror.timer vm-backup-stage.timer; do
-    enabled="$(systemctl is-enabled "$t" 2>/dev/null || true)"
-    if [ -z "$enabled" ] || [ "$enabled" = "not-found" ]; then
-        continue
-    fi
-    if [ "$enabled" != "enabled" ]; then
-        notify "timer-off-$t" "VM: $t is not enabled" "$t is $enabled, so its job will not run" || true
-        continue
-    fi
-    clear "timer-off-$t"
-    last="$(systemctl show "$t" -p LastTriggerUSec --value 2>/dev/null)"
-    if [ -z "$last" ] || [ "$last" = "n/a" ] || ! ts="$(date -d "$last" +%s 2>/dev/null)" || [ -z "$ts" ]; then
-        uptime_s="$(awk '{print int($1)}' "${VM_HEALTH_UPTIME:-/proc/uptime}" 2>/dev/null || echo 0)"
-        if [ "$uptime_s" -gt 93600 ]; then
-            notify "timer-$t" "VM: $t has not run in over 26 hours" "$t has never triggered (uptime > 26h)" || true
-        fi
-        continue
-    fi
-    if [ $((now - ts)) -gt 93600 ]; then
-        notify "timer-$t" "VM: $t has not run in over 26 hours" "$t last fired at $last" || true
-    else
-        clear "timer-$t"
-    fi
-done
 
 # A leftover CI kernel argument silently bypasses the metadata check and signature
 # enforcement; it must never reach production.
 if grep -qw 'oracle.boot_test=1' /proc/cmdline 2>/dev/null; then
-    notify "boot-test-karg" "VM: oracle.boot_test=1 is on the kernel command line" \
-        "The CI boot-test karg is present in production; the network check and signature enforcement are bypassed." || true
-else
-    clear "boot-test-karg"
+    problem "oracle.boot_test=1 is on the kernel command line; network check and signature enforcement are bypassed"
 fi
 
-# 5. Bootc / greenboot status (rollback marker, expected upgrade, stuck staged update, stale build).
+# 4. Bootc / greenboot status (rollback marker, expected upgrade, stuck staged update, stale build).
+saw_greenboot_failed=0
+saw_upgrade_mismatch=0
 if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
     if [ -f "$state/greenboot-failed" ]; then
-        if notify "alert-greenboot-failed" "VM: boot failed greenboot checks" "$(cat "$state/greenboot-failed")"; then
-            rm -f "$state/greenboot-failed"
-        fi
+        saw_greenboot_failed=1
+        problem "boot failed greenboot checks: $(cat "$state/greenboot-failed")"
     fi
 
     # The seed's first boot switches the bootc origin to a signature-enforced one; if that
     # failed, upgrades are not checked against the Cosign key.
     if [ -f "$state/sigpolicy-unenforced" ]; then
-        notify "sigpolicy" "VM: bootc origin is not signature-enforced" \
-            "$(cat "$state/sigpolicy-unenforced")" || true
-    else
-        clear "sigpolicy"
+        problem "bootc origin is not signature-enforced: $(cat "$state/sigpolicy-unenforced")"
     fi
 
     booted="$(booted_digest)"
@@ -169,9 +88,9 @@ if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
         expect="$(cat "$state/upgrade-expect")"
         if [ "$booted" = "$expect" ]; then
             rm -f "$state/upgrade-expect"
-        elif notify "upgrade-mismatch" "VM: upgrade did not apply" \
-            "Expected $expect, but booted $booted"; then
-            rm -f "$state/upgrade-expect"
+        else
+            saw_upgrade_mismatch=1
+            problem "upgrade did not apply: expected $expect, booted $booted"
         fi
     fi
 
@@ -185,12 +104,10 @@ if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
         fi
         staged_since="$(cat "$state/staged-since" 2>/dev/null || echo "$now")"
         if [ $((now - staged_since)) -gt 93600 ]; then
-            notify "bootc-staged" "VM: staged bootc update unapplied for >26h" \
-                "Staged digest $staged has not been booted" || true
+            problem "staged bootc update $staged unapplied for >26h"
         fi
     else
         rm -f "$state/staged-since" "$state/staged-digest"
-        clear "bootc-staged"
     fi
 
     # Guard against GitHub Actions auto-disabling daily builds after 60 idle days.
@@ -198,15 +115,12 @@ if [ -e /run/ostree-booted ] || [ -n "${VM_HEALTH_FORCE_BOOTC:-}" ]; then
     if [ -n "$build_ts" ]; then
         build_epoch="$(date -d "$build_ts" +%s 2>/dev/null || true)"
         if [ -n "$build_epoch" ] && [ $((now - build_epoch)) -gt 3888000 ]; then
-            notify "bootc-stale" "VM: OS image is over 45 days old" \
-                "Booted image timestamp is $build_ts; verify daily GitHub Actions builds are still enabled." || true
-        else
-            clear "bootc-stale"
+            problem "OS image is over 45 days old (built $build_ts); check daily GitHub Actions builds"
         fi
     fi
 fi
 
-# 6. 7-day security summary for homelab-digest (read over SSH by restricted user homelab-status).
+# 5. 7-day security summary for homelab-digest (read over SSH by restricted user homelab-status).
 write_security_summary() {
     local tmp_sec
     local ssh_line="✅ oracle SSH logins: 0"
@@ -275,14 +189,16 @@ write_security_summary() {
 }
 write_security_summary
 
-# Heartbeat, on every run, whether or not anything is wrong.
-if [ -r "$heartbeat_file" ]; then
-    hb_url="$(tr -d '[:space:]' < "$heartbeat_file")"
-    if [ -n "$hb_url" ] && ! printf '%s' "$hb_url" | grep -qE '^[A-Za-z0-9:/?=&.%+~-]+$'; then
-        # The URL lands in a root-owned curl config; refuse anything with shell metacharacters.
-        logger -t vm-health -p user.warning -- "heartbeat-url has unexpected characters; not pinging it"
-    elif [ -n "$hb_url" ]; then
-        curl -fsS -m 20 --retry 3 -K <(printf 'url = "%s"\n' "$hb_url") >/dev/null \
-            || logger -t vm-health -p user.warning -- "heartbeat ping failed"
+# 6. Report to healthchecks.io: UP heartbeat when clean, or /fail POST with active problems.
+#    One-shot markers clear only after /fail delivery succeeds, so transient errors retry next hour.
+if [ "${#problems[@]}" -eq 0 ]; then
+    VM_HEALTH_CONF="$conf" "$ping_bin" vm-health
+else
+    if printf '%s\n' "${problems[@]}" | head -c 8192 | VM_HEALTH_CONF="$conf" "$ping_bin" --strict vm-health fail; then
+        [ "$saw_greenboot_failed" = 1 ] && rm -f "$state/greenboot-failed"
+        [ "$saw_upgrade_mismatch" = 1 ] && rm -f "$state/upgrade-expect"
+    else
+        logger -t vm-health -p user.warning -- "could not report failure to healthchecks.io; keeping markers"
     fi
 fi
+exit 0

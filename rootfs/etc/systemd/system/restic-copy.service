@@ -10,6 +10,7 @@ User=repo-copy
 Group=repo-copy
 LoadCredentialEncrypted=rclone.conf:/etc/repo-copy/rclone.conf.cred
 ExecStart=/usr/libexec/oracle-os/restic-copy
+ExecStartPost=+/usr/libexec/oracle-os/healthchecks-ping vm-restic-copy
 TimeoutStartSec=6h
 Nice=10
 IOSchedulingClass=idle

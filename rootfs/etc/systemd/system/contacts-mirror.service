@@ -15,6 +15,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LoadCredentialEncrypted=a.json:/etc/contacts-mirror/a.json.cred
 LoadCredentialEncrypted=b.json:/etc/contacts-mirror/b.json.cred
 ExecStart=/usr/libexec/oracle-os/contacts-mirror
+ExecStartPost=+/usr/libexec/oracle-os/healthchecks-ping vm-contacts-mirror
 Environment=STATE_DIRECTORY=/var/srv/state/contacts-mirror
 ReadWritePaths=/var/srv/state/contacts-mirror
 TimeoutStartSec=2h
