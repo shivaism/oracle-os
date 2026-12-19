@@ -138,7 +138,7 @@ check_backup_stage() {
     test -f /etc/systemd/system/vm-backup-stage.service
     test -f /etc/systemd/system/vm-backup-stage.timer
     test -f /usr/share/oracle-os/ssh/authorised_keys/homelab-backup
-    grep -q 'restrict,command="/usr/libexec/oracle-os/vm-backup-stream"' \
+    grep -qE '^restrict,from="[^"]+",command="/usr/libexec/oracle-os/vm-backup-stream" ' \
         /usr/share/oracle-os/ssh/authorised_keys/homelab-backup
     grep -q '^u homelab-backup 916 ' /usr/lib/sysusers.d/oracle-os.conf
     grep -q 'homelab-backup' /etc/ssh/sshd_config.d/10-oracle.conf
