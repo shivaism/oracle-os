@@ -27,7 +27,6 @@ RUN set -eux; \
         python3-google-api-client \
         rclone \
         greenboot \
-        greenboot-default-health-checks \
     && dnf remove -y bluez avahi iptables-services nfs-utils nfs-common-utils nfsv3-client-utils rpcbind gssproxy \
     && dnf clean all \
     && systemctl mask firewalld.service \
