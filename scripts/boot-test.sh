@@ -100,8 +100,15 @@ attempt() {
     echo "Console marker: $marker"
 
     case "$marker" in
-        *"failed_units=0"*) ;;
+        *"failed_units=0 "* | *"failed_units=0") ;;
         *) echo "the image booted green but with failed units: $marker" >&2; return 1 ;;
+    esac
+
+    case "$marker" in
+        *"greenboot_errors=0") ;;
+        *)
+            echo "the image booted green but greenboot logged errors: $marker" >&2
+            return 1 ;;
     esac
 
     banner=""

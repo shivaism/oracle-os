@@ -83,16 +83,61 @@ done
 grep -q "$bad" "$work/state/greenboot-failed" || fail "alert text does not name the failed digest"
 
 # 7. green.d forgets only the digest that booted green, and prints the console marker.
+cat > "$work/bin/journalctl" <<'STUB'
+#!/bin/bash
+unit="" pri=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -u) unit="${2:-}"; shift 2 ;;
+        -p) pri="${2:-}"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [ "$unit" = "greenboot-healthcheck.service" ]; then
+    if [ "$pri" = "err" ]; then
+        [ -z "${GB_PRI_ERR:-}" ] || printf '%s\n' "$GB_PRI_ERR"
+    else
+        [ -z "${GB_JOURNAL:-}" ] || printf '%s\n' "$GB_JOURNAL"
+    fi
+fi
+exit 0
+STUB
+chmod +x "$work/bin/journalctl"
 printf '%s\n' "$good" >> "$work/state/failed-digests"
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$good" ORACLE_HEALTH_STATE="$work/state" ORACLE_LIB="$lib" \
     ORACLE_CONSOLE="$work/console" bash "$green"
 grep -qxF "$bad" "$work/state/failed-digests" || fail "green boot removed another image's failed digest"
 if grep -qxF "$good" "$work/state/failed-digests"; then fail "green boot did not clear its own digest"; fi
-grep -q '^ORACLE-OS-BOOT-OK failed_units=0$' "$work/console" || fail "wrong console marker: $(cat "$work/console")"
+grep -qx 'ORACLE-OS-BOOT-OK failed_units=0 greenboot_errors=0' "$work/console" || fail "wrong console marker: $(cat "$work/console")"
 
 PATH="$work/bin:$PATH" BOOTED_DIGEST="$good" ORACLE_HEALTH_STATE="$work/state" ORACLE_LIB="$lib" \
     ORACLE_CONSOLE="$work/console2" FAILED_UNITS="a.service b.service" bash "$green"
-grep -q '^ORACLE-OS-BOOT-OK failed_units=2 (a.service,b.service)$' "$work/console2" \
+grep -qx 'ORACLE-OS-BOOT-OK failed_units=2 (a.service,b.service) greenboot_errors=0' "$work/console2" \
     || fail "failed units not reported: $(cat "$work/console2")"
+
+# 8. greenboot-healthcheck errors (stderr ERROR lines and syslog err+ lines) are counted and deduplicated; WARN is ignored.
+GB_JOURNAL="$(printf ' WARN  greenboot::greenboot > wanted script runner error:\n ERROR greenboot::greenboot > wanted script 01_test.sh failed!')" \
+    PATH="$work/bin:$PATH" BOOTED_DIGEST="$good" ORACLE_HEALTH_STATE="$work/state" ORACLE_LIB="$lib" \
+    ORACLE_CONSOLE="$work/console3" bash "$green"
+grep -qx 'ORACLE-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console3" \
+    || fail "wanted.d ERROR not counted (or WARN counted): $(cat "$work/console3")"
+grep -q '^ORACLE-OS-GREENBOOT-ERROR  ERROR greenboot::greenboot > wanted script 01_test.sh failed!$' "$work/console3" \
+    || fail "missing greenboot error detail line: $(cat "$work/console3")"
+if grep -q 'WARN' "$work/console3"; then fail "WARN line leaked into greenboot errors: $(cat "$work/console3")"; fi
+
+GB_PRI_ERR="native syslog failure" \
+    PATH="$work/bin:$PATH" BOOTED_DIGEST="$good" ORACLE_HEALTH_STATE="$work/state" ORACLE_LIB="$lib" \
+    ORACLE_CONSOLE="$work/console4" bash "$green"
+grep -qx 'ORACLE-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console4" \
+    || fail "syslog err line not counted: $(cat "$work/console4")"
+grep -qx 'ORACLE-OS-GREENBOOT-ERROR native syslog failure' "$work/console4" \
+    || fail "missing syslog err detail line: $(cat "$work/console4")"
+
+dup=" ERROR greenboot::greenboot > duplicate error"
+GB_PRI_ERR="$dup" GB_JOURNAL="$dup" \
+    PATH="$work/bin:$PATH" BOOTED_DIGEST="$good" ORACLE_HEALTH_STATE="$work/state" ORACLE_LIB="$lib" \
+    ORACLE_CONSOLE="$work/console5" bash "$green"
+grep -qx 'ORACLE-OS-BOOT-OK failed_units=0 greenboot_errors=1' "$work/console5" \
+    || fail "duplicate greenboot error not deduplicated: $(cat "$work/console5")"
 
 echo "PASS: greenboot network check, failed-digest recording, and boot-OK marker"

@@ -18,7 +18,21 @@ names=""
 if [ "${#units[@]}" -gt 0 ]; then
     names=" ($(IFS=,; echo "${units[*]}"))"
 fi
-msg="ORACLE-OS-BOOT-OK failed_units=${#units[@]}${names}"
+gb_err_lines=()
+if command -v journalctl >/dev/null 2>&1; then
+    # Check both syslog err+ priority and stderr ERROR lines (greenboot-rs logs via
+    # pretty_env_logger to stderr, which systemd records at info priority).
+    while IFS= read -r line; do
+        [ -n "$line" ] && gb_err_lines+=("$line")
+    done < <(
+        {
+            journalctl -q -b -u greenboot-healthcheck.service -p err --no-pager -o cat 2>/dev/null || true
+            journalctl -q -b -u greenboot-healthcheck.service --no-pager -o cat 2>/dev/null \
+                | grep -E '(^|[[:space:]])ERROR([[:space:]]|$)' || true
+        } | awk '!seen[$0]++'
+    )
+fi
+msg="ORACLE-OS-BOOT-OK failed_units=${#units[@]}${names} greenboot_errors=${#gb_err_lines[@]}"
 logger -t oracle-boot -- "$msg" 2>/dev/null || true
 
 # /dev/console is only the last console= on the kernel command line, and bootc-image-builder
@@ -34,7 +48,12 @@ else
     done
     [ -n "$consoles" ] || consoles=/dev/console
 fi
+detail=""
+for line in ${gb_err_lines[@]+"${gb_err_lines[@]}"}; do
+    detail="${detail}ORACLE-OS-GREENBOOT-ERROR ${line}
+"
+done
 for c in $consoles; do
-    { printf '%s\n' "$msg" > "$c"; } 2>/dev/null || true
+    { { printf '%s\n' "$msg"; [ -z "$detail" ] || printf '%s' "$detail"; } > "$c"; } 2>/dev/null || true
 done
 exit 0
