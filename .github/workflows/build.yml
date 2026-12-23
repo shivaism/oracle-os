@@ -78,10 +78,8 @@ jobs:
       - name: Stub client-setup for fork PRs
         if: steps.client_setup.outcome == 'skipped'
         run: |
-          mkdir -p build-deps/client-setup/shared/fish/{conf.d,functions,completions} build-deps/client-setup/shared/terminfo
+          mkdir -p build-deps/client-setup/shared/fish build-deps/client-setup/shared/terminfo
           : > build-deps/client-setup/shared/fish/config.fish
-          : > build-deps/client-setup/shared/fish/conf.d/_tide_init.fish
-          : > build-deps/client-setup/shared/fish/functions/fish_prompt.fish
           printf 'xterm-ghostty|Ghostty stub,\n' > build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo
 
       - name: Compute image name
@@ -104,6 +102,14 @@ jobs:
           RELEASE_MIN_AGE_DAYS: "7"
         run: scripts/resolve-release-version.sh
 
+      - name: Resolve the newest Tide release at least 7 days old
+        id: tide-version
+        env:
+          RELEASE_REPO: IlanCosman/tide
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MIN_AGE_DAYS: "7"
+        run: scripts/resolve-release-version.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -114,6 +120,7 @@ jobs:
           file: ./Containerfile
           build-args: |
             BESZEL_VERSION=${{ steps.beszel-version.outputs.version }}
+            TIDE_VERSION=${{ steps.tide-version.outputs.version }}
           load: true
           push: false
           tags: oracle-os:candidate

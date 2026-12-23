@@ -51,12 +51,13 @@ check "sshd config" check_sshd
 # Baseline nftables config parses cleanly.
 check "nftables baseline" nft -c -f /etc/sysconfig/nftables.conf
 
-# Interactive Fish shell, vendored Tide v6, and Ghostty terminfo from client-setup.
+# Interactive Fish shell config and Ghostty terminfo from client-setup, plus Tide installed at build time.
 check_shell() {
     test -f /etc/fish/config.fish
     test -f /etc/fish/conf.d/_tide_init.fish
     test -f /etc/fish/functions/fish_prompt.fish
-    fish --no-execute /etc/fish/config.fish
+    test -f /etc/fish/functions/_tide_print_item.fish
+    find /etc/fish -name '*.fish' -exec fish --no-execute {} +
     infocmp xterm-ghostty >/dev/null
 }
 check "fish shell and terminfo" check_shell

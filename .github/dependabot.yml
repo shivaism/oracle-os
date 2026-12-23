@@ -1,6 +1,6 @@
 # Opens a PR when a pinned GitHub Action (commit SHA in a workflow) has a newer release.
-# New releases cool down for 14 days. dependabot-automerge.yml merges minor and patch PRs
-# once their checks pass; major updates wait for a manual review.
+# New releases cool down for 14 days. dependabot-automerge.yml auto-merges all Dependabot
+# PRs (including major updates) once their checks pass.
 version: 2
 updates:
   - package-ecosystem: github-actions

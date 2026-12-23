@@ -57,13 +57,35 @@ RUN set -eux; \
 # Repo-managed files: SSH policy, authorised keys, units, scripts, nftables baseline, and signing policy.
 COPY rootfs/ /
 
-# Interactive shell (Fish + vendored Tide v6) and Ghostty terminfo, pulled at build time
-# from shivaism/client-setup so shell config has a single source of truth.
+# Interactive shell config (Fish) and Ghostty terminfo, pulled at build time from
+# shivaism/client-setup so shell config has a single source of truth. Tide is fetched
+# directly below from the newest stable release at least 7 days old (no major pin).
 COPY build-deps/client-setup/shared/fish/config.fish /etc/fish/config.fish
-COPY build-deps/client-setup/shared/fish/conf.d/ /etc/fish/conf.d/
-COPY build-deps/client-setup/shared/fish/functions/ /etc/fish/functions/
-COPY build-deps/client-setup/shared/fish/completions/ /etc/fish/completions/
 COPY build-deps/client-setup/shared/terminfo/xterm-ghostty.terminfo /tmp/xterm-ghostty.terminfo
+
+ARG TIDE_VERSION=""
+RUN set -eux; \
+    tag="${TIDE_VERSION}"; \
+    if [ -z "$tag" ]; then \
+        tag="$(curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/IlanCosman/tide/releases/latest)"; \
+        tag="${tag##*/}"; \
+    fi; \
+    printf '%s\n' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' || { echo "unexpected tide tag: $tag" >&2; exit 1; }; \
+    work="$(mktemp -d)"; \
+    trap 'rm -rf "$work"' EXIT; \
+    curl --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 10 -fsSL -o "$work/tide.tar.gz" "https://github.com/IlanCosman/tide/archive/refs/tags/${tag}.tar.gz"; \
+    mkdir -p "$work/src"; \
+    tar --no-same-owner --no-same-permissions --strip-components=1 -xzf "$work/tide.tar.gz" -C "$work/src"; \
+    test -f "$work/src/conf.d/_tide_init.fish"; \
+    test -f "$work/src/functions/fish_prompt.fish"; \
+    test -f "$work/src/functions/_tide_print_item.fish"; \
+    for d in conf.d functions completions; do \
+        mkdir -p "/etc/fish/$d"; \
+        cp -a "$work/src/$d/." "/etc/fish/$d/"; \
+    done; \
+    chown -R root:root /etc/fish/conf.d /etc/fish/functions /etc/fish/completions; \
+    chmod -R u=rwX,go=rX /etc/fish/conf.d /etc/fish/functions /etc/fish/completions; \
+    echo "tide ${tag}"
 
 # Finalise permissions, terminfo, convenience symlinks, enabled units, cleanup, and bootc lint.
 RUN set -eux; \
